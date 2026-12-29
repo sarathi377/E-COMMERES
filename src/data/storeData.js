@@ -9,6 +9,8 @@ export const SHOP_INFO = {
   phoneHref: 'tel:+918072939025',
   whatsappNumber: '918072939025',
   whatsappUrl: 'https://wa.me/918072939025',
+  upiId: '', // Set your real UPI ID (e.g. 'yourname@okaxis' or '8072939025@ybl') to enable live UPI QR & app checkout
+  upiName: 'VIP Menswear',
   hours: '10:00 AM – 8:00 PM',
   email: 'vipmenswear@gmail.com',
   priceRange: '₹250 to ₹450',

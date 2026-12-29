@@ -53,6 +53,8 @@ export default function CustomerPortal({
   const [address, setAddress] = useState(customerUser?.address || '')
   const [quality, setQuality] = useState(QUALITY_OPTIONS[0])
   const [paymentMethod, setPaymentMethod] = useState('WhatsApp Order')
+  const [paymentRef, setPaymentRef] = useState('')
+  const [upiCopied, setUpiCopied] = useState(false)
   const [checkoutError, setCheckoutError] = useState('')
   const [lastOrder, setLastOrder] = useState(null)
 
@@ -104,6 +106,23 @@ export default function CustomerPortal({
     () => cart.reduce((sum, item) => sum + item.unitPrice * item.qty, 0),
     [cart]
   )
+
+  const upiId = (SHOP_INFO.upiId || '').trim()
+  const upiDeepLink = useMemo(() => {
+    if (!upiId || cartTotal <= 0) return ''
+    const params = new URLSearchParams({
+      pa: upiId,
+      pn: SHOP_INFO.upiName || SHOP_INFO.legalName || 'VIP Menswear',
+      am: String(cartTotal),
+      cu: 'INR',
+      tn: 'VIP Menswear Order',
+    })
+    return `upi://pay?${params.toString()}`
+  }, [upiId, cartTotal])
+
+  const upiQrUrl = upiDeepLink
+    ? `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(upiDeepLink)}`
+    : ''
 
   const cartCount = useMemo(
     () => cart.reduce((sum, item) => sum + item.qty, 0),
@@ -165,6 +184,14 @@ export default function CustomerPortal({
       setCheckoutError('Please fill in your name, phone number, and delivery address.')
       return
     }
+    if (paymentMethod === 'UPI' && !upiId) {
+      setCheckoutError('UPI ID is not configured yet. Please choose WhatsApp Order or Cash on Delivery.')
+      return
+    }
+    if (paymentMethod === 'UPI' && !paymentRef.trim()) {
+      setCheckoutError('Please enter your UPI Transaction / UTR Reference ID after paying.')
+      return
+    }
     setCheckoutError('')
 
     const created = onPlaceOrder({
@@ -173,6 +200,7 @@ export default function CustomerPortal({
       address: address.trim(),
       quality,
       paymentMethod,
+      paymentRef: paymentMethod === 'UPI' ? paymentRef.trim() : undefined,
       items: cart.map((item) => ({
         productId: item.productId,
         name: item.name,
@@ -187,6 +215,7 @@ export default function CustomerPortal({
     setCustomerName('')
     setPhone('')
     setAddress('')
+    setPaymentRef('')
   }
 
   function handleFeedbackSubmit(e) {
@@ -604,6 +633,108 @@ export default function CustomerPortal({
                 ))}
               </div>
             </div>
+
+            {paymentMethod === 'UPI' && (
+              <div
+                style={{
+                  border: '1.5px solid #111111',
+                  borderRadius: 12,
+                  padding: 16,
+                  background: '#FFFDF0',
+                  display: 'grid',
+                  gap: 12,
+                }}
+              >
+                {upiId ? (
+                  <>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'center' }}>
+                      {upiQrUrl && (
+                        <img
+                          src={upiQrUrl}
+                          alt={`UPI QR Code for ₹${cartTotal}`}
+                          width={140}
+                          height={140}
+                          style={{
+                            borderRadius: 8,
+                            border: '1px solid #111111',
+                            background: '#FFFFFF',
+                            padding: 4,
+                          }}
+                        />
+                      )}
+                      <div style={{ flex: 1, minWidth: 180, display: 'grid', gap: 8 }}>
+                        <strong style={{ fontSize: 14 }}>
+                          Scan or Pay ₹{cartTotal.toLocaleString('en-IN')} via UPI
+                        </strong>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                          <code
+                            style={{
+                              background: '#FFFFFF',
+                              border: '1px solid #111111',
+                              borderRadius: 6,
+                              padding: '4px 8px',
+                              fontSize: 12,
+                            }}
+                          >
+                            {upiId}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(upiId)
+                              setUpiCopied(true)
+                              setTimeout(() => setUpiCopied(false), 2000)
+                            }}
+                            style={{
+                              padding: '4px 10px',
+                              fontSize: 11,
+                              fontWeight: 700,
+                              borderRadius: 6,
+                              border: '1px solid #111111',
+                              background: '#FFFFFF',
+                              color: '#111111',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {upiCopied ? 'Copied!' : 'Copy ID'}
+                          </button>
+                        </div>
+                        <a
+                          href={upiDeepLink}
+                          className="btn-primary-yellow"
+                          style={{
+                            display: 'inline-block',
+                            textAlign: 'center',
+                            padding: '9px 14px',
+                            fontSize: 12,
+                            textDecoration: 'none',
+                            width: 'fit-content',
+                          }}
+                        >
+                          Open GPay / PhonePe / Paytm
+                        </a>
+                      </div>
+                    </div>
+                    <label style={{ margin: 0 }}>
+                      UTR / UPI Transaction Reference ID *
+                      <input
+                        type="text"
+                        placeholder="e.g. 412345678901 (from your UPI app)"
+                        value={paymentRef}
+                        onChange={(e) => setPaymentRef(e.target.value)}
+                      />
+                    </label>
+                    <small style={{ color: '#555555', fontSize: 11 }}>
+                      Zero gateway fees. After paying, paste the 12-digit UTR number above so we can verify your order quickly.
+                    </small>
+                  </>
+                ) : (
+                  <p style={{ margin: 0, fontSize: 13, color: '#333333' }}>
+                    <strong>UPI payment is almost ready.</strong> Store UPI ID has not been configured yet — please choose <strong>WhatsApp Order</strong> or <strong>Cash on Delivery</strong> for now.
+                  </p>
+                )}
+              </div>
+            )}
 
             {checkoutError && <p className="form-error">{checkoutError}</p>}
 
