@@ -102,7 +102,7 @@ export default function App() {
     getVerifiedAdminUser().then((verifiedUser) => {
       if (cancelled) return
       setAdminUser(verifiedUser)
-      if (verifiedUser && window.location.hash === '#admin') {
+      if (verifiedUser && isAdminPathOrHash()) {
         setActiveView('admin')
       }
       setAuthChecking(false)
@@ -192,9 +192,11 @@ export default function App() {
       return []
     }
   })
-  const [isAdminRoute, setIsAdminRoute] = useState(
-    () => window.location.hash === '#admin'
-  )
+  const isAdminPathOrHash = () => {
+    const path = window.location.pathname.replace(/\/+$/, '')
+    return path === '/admin' || window.location.hash === '#admin'
+  }
+  const [isAdminRoute, setIsAdminRoute] = useState(isAdminPathOrHash)
   const [adminEmail, setAdminEmail] = useState('')
   const [adminPassword, setAdminPassword] = useState('')
   const [showAdminPass, setShowAdminPass] = useState(false)
@@ -212,10 +214,13 @@ export default function App() {
   }, [myOrderIds])
 
   useEffect(() => {
-    const onHashChange = () =>
-      setIsAdminRoute(window.location.hash === '#admin')
-    window.addEventListener('hashchange', onHashChange)
-    return () => window.removeEventListener('hashchange', onHashChange)
+    const onRouteChange = () => setIsAdminRoute(isAdminPathOrHash())
+    window.addEventListener('hashchange', onRouteChange)
+    window.addEventListener('popstate', onRouteChange)
+    return () => {
+      window.removeEventListener('hashchange', onRouteChange)
+      window.removeEventListener('popstate', onRouteChange)
+    }
   }, [])
 
   async function handleAdminLogin(e) {
