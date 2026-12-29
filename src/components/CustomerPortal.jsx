@@ -1,0 +1,785 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  ShoppingBag,
+  Plus,
+  Minus,
+  Trash2,
+  Search,
+  MessageCircle,
+  CheckCircle2,
+  Star,
+  MapPin,
+  CreditCard,
+  PackageCheck,
+} from 'lucide-react'
+import {
+  CATEGORIES,
+  PRODUCTS,
+  QUALITY_OPTIONS,
+  SHOP_INFO,
+  SIZES,
+} from '../data/storeData'
+import {
+  buildWhatsAppOrderUrl,
+  buildWhatsAppProductUrl,
+  loadInventory,
+  loadOffers,
+  loadProducts,
+} from '../services/storeStorage'
+
+export default function CustomerPortal({
+  cart,
+  onAddToCart,
+  onUpdateCartQty,
+  onRemoveCartItem,
+  onPlaceOrder,
+  orders,
+  feedbackList,
+  onSubmitFeedback,
+  activeTab,
+  onChangeTab,
+  customerUser,
+  myOrderIds = [],
+  products: propProducts,
+  offers: propOffers,
+}) {
+  const [selectedCategory, setSelectedCategory] = useState('All')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [productChoices, setProductChoices] = useState({})
+
+  // Checkout state
+  const [customerName, setCustomerName] = useState(customerUser?.fullName || '')
+  const [phone, setPhone] = useState(customerUser?.phone || '')
+  const [address, setAddress] = useState(customerUser?.address || '')
+  const [quality, setQuality] = useState(QUALITY_OPTIONS[0])
+  const [paymentMethod, setPaymentMethod] = useState('WhatsApp Order')
+  const [checkoutError, setCheckoutError] = useState('')
+  const [lastOrder, setLastOrder] = useState(null)
+
+  // Order lookup state
+  const [lookupPhone, setLookupPhone] = useState('')
+
+  // Feedback form state
+  const [fbName, setFbName] = useState(customerUser?.fullName || '')
+  const [fbPhone, setFbPhone] = useState(customerUser?.phone || '')
+  const [fbProduct, setFbProduct] = useState(PRODUCTS[0].name)
+  const [fbRating, setFbRating] = useState(5)
+  const [fbComment, setFbComment] = useState('')
+  const [fbSuccess, setFbSuccess] = useState(false)
+
+  useEffect(() => {
+    if (customerUser) {
+      setCustomerName((prev) => prev || customerUser.fullName)
+      setPhone((prev) => prev || customerUser.phone)
+      setAddress((prev) => prev || customerUser.address)
+      setFbName((prev) => prev || customerUser.fullName)
+      setFbPhone((prev) => prev || customerUser.phone)
+    }
+  }, [customerUser])
+
+  const products = useMemo(
+    () => (propProducts && propProducts.length ? propProducts : loadProducts(PRODUCTS)),
+    [propProducts]
+  )
+  const inventory = useMemo(() => loadInventory(PRODUCTS), [])
+  const activeOffers = useMemo(
+    () => (propOffers && propOffers.length ? propOffers : loadOffers()).filter((o) => o.active),
+    [propOffers]
+  )
+
+  const filteredProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return products.filter((item) => {
+      const catMatch = selectedCategory === 'All' || item.category === selectedCategory
+      const queryMatch =
+        !q ||
+        item.name.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q)
+      return catMatch && queryMatch
+    })
+  }, [products, selectedCategory, searchQuery])
+
+  const cartTotal = useMemo(
+    () => cart.reduce((sum, item) => sum + item.unitPrice * item.qty, 0),
+    [cart]
+  )
+
+  const cartCount = useMemo(
+    () => cart.reduce((sum, item) => sum + item.qty, 0),
+    [cart]
+  )
+
+  const matchingOrders = useMemo(() => {
+    const q = lookupPhone.trim().replace(/\s+/g, '')
+    if (!q) {
+      if (customerUser) {
+        const userPhone = (customerUser.phone || '').replace(/\s+/g, '')
+        return orders.filter(
+          (o) =>
+            myOrderIds.includes(o.id) ||
+            (userPhone && o.phone.replace(/\s+/g, '') === userPhone)
+        )
+      }
+      return orders.filter((o) => myOrderIds.includes(o.id))
+    }
+    if (q.length < 4) return []
+    const qDigits = q.replace(/\D/g, '')
+    return orders.filter(
+      (o) =>
+        o.id.toLowerCase() === q.toLowerCase() ||
+        (qDigits.length >= 6 && o.phone.replace(/\D/g, '').endsWith(qDigits))
+    )
+  }, [orders, lookupPhone, customerUser, myOrderIds])
+
+  function maskPhone(raw = '') {
+    const digits = raw.replace(/\D/g, '')
+    if (digits.length < 4) return '******'
+    return `******${digits.slice(-4)}`
+  }
+
+  function getChoice(product) {
+    const saved = productChoices[product.id] || {}
+    return {
+      size: saved.size || 'L',
+      variantIdx: saved.variantIdx ?? 0,
+    }
+  }
+
+  function setChoice(productId, patch) {
+    setProductChoices((prev) => ({
+      ...prev,
+      [productId]: { ...prev[productId], ...patch },
+    }))
+  }
+
+  function handleCheckoutSubmit(e) {
+    e.preventDefault()
+    setCheckoutError('')
+
+    if (cart.length === 0) {
+      setCheckoutError('Please add at least one product to your bag first.')
+      return
+    }
+    if (!customerName.trim() || !phone.trim() || !address.trim()) {
+      setCheckoutError('Please fill in your name, phone number, and delivery address.')
+      return
+    }
+    setCheckoutError('')
+
+    const created = onPlaceOrder({
+      customerName: customerName.trim(),
+      phone: phone.trim(),
+      address: address.trim(),
+      quality,
+      paymentMethod,
+      items: cart.map((item) => ({
+        productId: item.productId,
+        name: item.name,
+        size: item.size,
+        qty: item.qty,
+        unitPrice: item.unitPrice,
+      })),
+      total: cartTotal,
+    })
+
+    setLastOrder(created)
+    setCustomerName('')
+    setPhone('')
+    setAddress('')
+  }
+
+  function handleFeedbackSubmit(e) {
+    e.preventDefault()
+    if (!fbName.trim() || !fbComment.trim()) return
+
+    onSubmitFeedback({
+      customerName: fbName.trim(),
+      phone: fbPhone.trim() || 'Not provided',
+      productName: fbProduct,
+      rating: fbRating,
+      comment: fbComment.trim(),
+    })
+
+    setFbName('')
+    setFbPhone('')
+    setFbComment('')
+    setFbRating(5)
+    setFbSuccess(true)
+    setTimeout(() => setFbSuccess(false), 4000)
+  }
+
+  return (
+    <section className="portal-section section" id="collections">
+      <div className="portal-top-bar">
+        <div>
+          <div className="section-label">02 / CUSTOMER PORTAL &amp; CATALOG</div>
+          <h2>
+            SHOP THE COLLECTION<span>.</span>
+          </h2>
+          <p className="portal-subtitle">
+            Everyday styles from <strong>{SHOP_INFO.priceRange}</strong> · Signature combos{' '}
+            <strong>{SHOP_INFO.comboRange}</strong> · Store at {SHOP_INFO.location}
+          </p>
+        </div>
+
+        <div className="portal-tabs" role="tablist" aria-label="Customer portal views">
+          <button
+            type="button"
+            className={activeTab === 'catalog' ? 'portal-tab active' : 'portal-tab'}
+            onClick={() => onChangeTab('catalog')}
+          >
+            Catalog ({products.length})
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'checkout' ? 'portal-tab active' : 'portal-tab'}
+            onClick={() => onChangeTab('checkout')}
+          >
+            <ShoppingBag size={14} /> Bag &amp; Checkout ({cartCount})
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'orders' ? 'portal-tab active' : 'portal-tab'}
+            onClick={() => onChangeTab('orders')}
+          >
+            <PackageCheck size={14} /> My Orders
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'feedback' ? 'portal-tab active' : 'portal-tab'}
+            onClick={() => onChangeTab('feedback')}
+          >
+            <Star size={14} /> Feedback
+          </button>
+        </div>
+      </div>
+
+      {activeTab === 'catalog' && (
+        <>
+          <div className="catalog-controls">
+            <div className="category-pills">
+              {CATEGORIES.map((category) => (
+                <button
+                  key={category}
+                  type="button"
+                  className={
+                    selectedCategory === category ? 'cat-pill active' : 'cat-pill'
+                  }
+                  onClick={() => setSelectedCategory(category)}
+                >
+                  {category}
+                </button>
+              ))}
+            </div>
+            <div className="search-wrap">
+              <Search size={15} />
+              <input
+                type="search"
+                placeholder="Search shirt, baggy, formal pant, combo..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                aria-label="Search products"
+              />
+            </div>
+          </div>
+
+          {activeOffers.length > 0 && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.75rem', marginBottom: '1.25rem' }}>
+              {activeOffers.map((offer) => (
+                <div
+                  key={offer.id}
+                  style={{
+                    padding: '0.85rem 1rem',
+                    borderRadius: 10,
+                    background: 'linear-gradient(135deg, rgba(250,204,21,0.14), rgba(250,204,21,0.04))',
+                    border: '1px solid rgba(250,204,21,0.35)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <span style={{ alignSelf: 'flex-start', fontSize: '0.7rem', fontWeight: 700, padding: '2px 8px', borderRadius: 4, background: '#facc15', color: '#111' }}>
+                    {offer.badge}
+                  </span>
+                  <strong style={{ fontSize: '0.95rem' }}>{offer.title}</strong>
+                  <span style={{ fontSize: '0.82rem', opacity: 0.85 }}>{offer.subtitle}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="product-grid">
+            {filteredProducts.map((product) => {
+              const choice = getChoice(product)
+              const activeVariant = product.variants
+                ? product.variants[choice.variantIdx]
+                : null
+              const activePrice = activeVariant ? activeVariant.price : product.price
+              const displayName = activeVariant
+                ? `${product.name} (${activeVariant.label})`
+                : product.name
+
+              return (
+                <article className="product-card" key={product.id}>
+                  <div className="product-photo">
+                    <img src={product.image} alt={product.name} loading="lazy" />
+                    <span className="product-cat">{product.category}</span>
+                    {product.badge && (
+                      <span className="product-badge">{product.badge}</span>
+                    )}
+                  </div>
+                  <div className="product-body">
+                    <div className="product-head">
+                      <h3>{product.name}</h3>
+                      <span className="product-price">{product.priceLabel}</span>
+                    </div>
+                    <p className="product-quality">{product.quality}</p>
+                    {(() => {
+                      const invItem = inventory.find((i) => i.id === product.id)
+                      const stockQty = invItem ? invItem.stock : 15
+                      return (
+                        <div
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            padding: '3px 9px',
+                            borderRadius: 6,
+                            background: stockQty > 0 ? 'rgba(34, 197, 94, 0.14)' : 'rgba(239, 68, 68, 0.14)',
+                            border: stockQty > 0 ? '1px solid rgba(34, 197, 94, 0.35)' : '1px solid rgba(239, 68, 68, 0.35)',
+                            color: stockQty > 0 ? '#4ade80' : '#f87171',
+                            fontSize: '0.76rem',
+                            fontWeight: 600,
+                            marginBottom: 6,
+                          }}
+                        >
+                          {stockQty > 0 ? `Available Qty: ${stockQty} pcs` : 'Out of Stock'}
+                        </div>
+                      )
+                    })()}
+                    <p className="product-desc">{product.description}</p>
+
+                    {product.variants && (
+                      <div className="variant-row">
+                        {product.variants.map((v, idx) => (
+                          <button
+                            key={v.label}
+                            type="button"
+                            className={
+                              choice.variantIdx === idx
+                                ? 'variant-btn active'
+                                : 'variant-btn'
+                            }
+                            onClick={() => setChoice(product.id, { variantIdx: idx })}
+                          >
+                            {v.label} · ₹{v.price}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="size-row">
+                      <span>Size:</span>
+                      {SIZES.map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          className={
+                            choice.size === sz ? 'size-btn active' : 'size-btn'
+                          }
+                          onClick={() => setChoice(product.id, { size: sz })}
+                        >
+                          {sz}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="product-actions">
+                      <button
+                        type="button"
+                        className="add-bag-btn"
+                        onClick={() =>
+                          onAddToCart({
+                            productId: product.id,
+                            name: displayName,
+                            size: choice.size,
+                            unitPrice: activePrice,
+                            image: product.image,
+                          })
+                        }
+                      >
+                        <ShoppingBag size={14} /> Add to Bag · ₹{activePrice}
+                      </button>
+                      <a
+                        className="wa-mini-btn"
+                        href={buildWhatsAppProductUrl(product, choice.size)}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="Order directly on WhatsApp"
+                      >
+                        <MessageCircle size={15} />
+                      </a>
+                    </div>
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+
+          {cartCount > 0 && (
+            <div className="floating-bag-bar">
+              <div>
+                <strong>
+                  {cartCount} {cartCount === 1 ? 'item' : 'items'} in your bag
+                </strong>
+                <span>Total: ₹{cartTotal.toLocaleString('en-IN')}</span>
+              </div>
+              <button
+                type="button"
+                className="gold-button compact-btn"
+                onClick={() => onChangeTab('checkout')}
+              >
+                Proceed to Checkout <ShoppingBag size={15} />
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {activeTab === 'checkout' && (
+        <div className="checkout-layout">
+          <div className="portal-panel">
+            <h3>Your Shopping Bag</h3>
+            {cart.length === 0 ? (
+              <div className="empty-box">
+                <p>Your bag is currently empty.</p>
+                <button
+                  type="button"
+                  className="gold-button compact-btn"
+                  onClick={() => onChangeTab('catalog')}
+                >
+                  Browse Shirts, Pants &amp; Combos
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="cart-list">
+                  {cart.map((item, idx) => (
+                    <div
+                      className="cart-row"
+                      key={`${item.productId}-${item.size}-${item.name}`}
+                    >
+                      <img src={item.image} alt={item.name} />
+                      <div className="cart-info">
+                        <strong>{item.name}</strong>
+                        <span>
+                          Size: {item.size} · ₹{item.unitPrice} each
+                        </span>
+                      </div>
+                      <div className="qty-controls">
+                        <button
+                          type="button"
+                          aria-label="Decrease quantity"
+                          onClick={() => onUpdateCartQty(idx, -1)}
+                        >
+                          <Minus size={13} />
+                        </button>
+                        <span>{item.qty}</span>
+                        <button
+                          type="button"
+                          aria-label="Increase quantity"
+                          onClick={() => onUpdateCartQty(idx, 1)}
+                        >
+                          <Plus size={13} />
+                        </button>
+                      </div>
+                      <div className="cart-line-total">
+                        ₹{(item.unitPrice * item.qty).toLocaleString('en-IN')}
+                      </div>
+                      <button
+                        type="button"
+                        className="remove-btn"
+                        aria-label="Remove item"
+                        onClick={() => onRemoveCartItem(idx)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="cart-summary-line">
+                  <span>Order Subtotal</span>
+                  <strong>₹{cartTotal.toLocaleString('en-IN')}</strong>
+                </div>
+              </>
+            )}
+
+            {lastOrder && (
+              <div className="order-success-card">
+                <div className="success-head">
+                  <CheckCircle2 size={20} />
+                  <div>
+                    <strong>Order Confirmed — {lastOrder.id}</strong>
+                    <p>
+                      Saved to VIP Menswear Admin Portal ({lastOrder.paymentMethod})
+                    </p>
+                  </div>
+                </div>
+                <a
+                  className="whatsapp inline-wa"
+                  href={buildWhatsAppOrderUrl({
+                    ...lastOrder,
+                    orderId: lastOrder.id,
+                  })}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <MessageCircle size={16} /> Send Order Receipt via WhatsApp
+                </a>
+              </div>
+            )}
+          </div>
+
+          <form className="portal-panel checkout-form" onSubmit={handleCheckoutSubmit}>
+            <h3>Customer Details &amp; Payment</h3>
+            <label>
+              Full Name *
+              <input
+                type="text"
+                placeholder="e.g. Karthik Sundaram"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+              />
+            </label>
+            <label>
+              Phone Number (WhatsApp) *
+              <input
+                type="tel"
+                placeholder="+91 98XXX XXXXX"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+              />
+            </label>
+            <label>
+              Delivery Address / Pickup Note *
+              <textarea
+                rows={3}
+                placeholder="Door no, Street, Mylapore, Chennai (or Store Pickup)"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+              />
+            </label>
+            <label>
+              Quality / Packaging Preference
+              <select
+                value={quality}
+                onChange={(e) => setQuality(e.target.value)}
+              >
+                {QUALITY_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="payment-methods">
+              <span>Payment &amp; API Channel</span>
+              <div className="payment-options">
+                {['WhatsApp Order', 'UPI', 'Cash on Delivery'].map((method) => (
+                  <button
+                    key={method}
+                    type="button"
+                    className={
+                      paymentMethod === method ? 'pay-pill active' : 'pay-pill'
+                    }
+                    onClick={() => {
+                      setPaymentMethod(method)
+                      setCheckoutError('')
+                    }}
+                  >
+                    <CreditCard size={13} /> {method}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {checkoutError && <p className="form-error">{checkoutError}</p>}
+
+            <button type="submit" className="gold-button full-btn">
+              Place Order · ₹{cartTotal.toLocaleString('en-IN')}
+            </button>
+
+            <a
+              className="map-helper-link"
+              href={SHOP_INFO.mapUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <MapPin size={14} /> Store Pickup: {SHOP_INFO.location} (Open Google Maps)
+            </a>
+          </form>
+        </div>
+      )}
+
+      {activeTab === 'orders' && (
+        <div className="portal-panel">
+          <div className="panel-header-row">
+            <div>
+              <h3>Track Your Orders</h3>
+              <p className="muted-dark">
+                Enter your phone number, name, or Order ID to view live order status.
+              </p>
+            </div>
+            <div className="search-wrap">
+              <Search size={15} />
+              <input
+                type="search"
+                placeholder="Search phone or Order ID (e.g. VIP-1042)"
+                value={lookupPhone}
+                onChange={(e) => setLookupPhone(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="orders-cards">
+            {matchingOrders.map((order) => (
+              <div className="customer-order-card" key={order.id}>
+                <div className="order-card-top">
+                  <div>
+                    <strong>{order.id}</strong>
+                    <span>
+                      {order.customerName} · {maskPhone(order.phone)}
+                    </span>
+                  </div>
+                  <span className={`status-pill status-${order.status.toLowerCase()}`}>
+                    {order.status}
+                  </span>
+                </div>
+                <p className="order-items-line">
+                  {order.items
+                    .map((i) => `${i.name} (${i.size}) x${i.qty}`)
+                    .join(' · ')}
+                </p>
+                <div className="order-card-bottom">
+                  <span>
+                    {order.quality} · {order.paymentMethod}
+                    {order.paymentRef ? ` (${order.paymentRef})` : ''}
+                  </span>
+                  <strong>₹{order.total.toLocaleString('en-IN')}</strong>
+                </div>
+              </div>
+            ))}
+            {matchingOrders.length === 0 && (
+              <p className="muted-dark">No orders matched that phone number or ID.</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'feedback' && (
+        <div className="checkout-layout">
+          <form className="portal-panel checkout-form" onSubmit={handleFeedbackSubmit}>
+            <h3>Share Customer Feedback</h3>
+            <p className="muted-dark">
+              Your review helps VIP Menswear improve fits, fabric quality, and combos.
+            </p>
+            <label>
+              Your Name *
+              <input
+                type="text"
+                placeholder="e.g. Vignesh M"
+                value={fbName}
+                onChange={(e) => setFbName(e.target.value)}
+                required
+              />
+            </label>
+            <label>
+              Phone Number (optional)
+              <input
+                type="tel"
+                placeholder="+91 9XXXX XXXXX"
+                value={fbPhone}
+                onChange={(e) => setFbPhone(e.target.value)}
+              />
+            </label>
+            <label>
+              Product Purchased
+              <select
+                value={fbProduct}
+                onChange={(e) => setFbProduct(e.target.value)}
+              >
+                {PRODUCTS.map((p) => (
+                  <option key={p.id} value={p.name}>
+                    {p.name} ({p.priceLabel})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="rating-picker">
+              <span>Rating</span>
+              <div className="stars-row">
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    className={star <= fbRating ? 'star-btn active' : 'star-btn'}
+                    onClick={() => setFbRating(star)}
+                    aria-label={`${star} stars`}
+                  >
+                    <Star size={18} fill={star <= fbRating ? '#c5a36a' : 'none'} />
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label>
+              Your Feedback *
+              <textarea
+                rows={3}
+                placeholder="Tell us about fabric quality, fit, or service..."
+                value={fbComment}
+                onChange={(e) => setFbComment(e.target.value)}
+                required
+              />
+            </label>
+            <button type="submit" className="gold-button full-btn">
+              Submit Feedback
+            </button>
+            {fbSuccess && (
+              <p className="feedback-saved">
+                Thank you! Your feedback has been sent to the Admin Portal.
+              </p>
+            )}
+          </form>
+
+          <div className="portal-panel">
+            <h3>Recent Customer Reviews ({feedbackList.length})</h3>
+            <div className="feedback-feed">
+              {feedbackList.map((fb) => (
+                <div className="feedback-item" key={fb.id}>
+                  <div className="feedback-top">
+                    <strong>{fb.customerName}</strong>
+                    <span className="stars-inline">
+                      {'★'.repeat(fb.rating)}
+                      {'☆'.repeat(5 - fb.rating)}
+                    </span>
+                  </div>
+                  <small className="fb-meta">
+                    {fb.productName} · {new Date(fb.createdAt).toLocaleDateString('en-IN')}
+                  </small>
+                  <p>{fb.comment}</p>
+                  {fb.adminNote && (
+                    <div className="admin-reply-note">
+                      <strong>VIP Menswear Reply:</strong> {fb.adminNote}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
