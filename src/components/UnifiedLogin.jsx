@@ -10,7 +10,7 @@ import {
   User,
   UserPlus,
 } from 'lucide-react'
-import { ADMIN_CREDENTIALS, SHOP_INFO } from '../data/storeData'
+import { SHOP_INFO } from '../data/storeData'
 
 export default function UnifiedLogin({
   customers,
@@ -42,22 +42,7 @@ export default function UnifiedLogin({
       return
     }
 
-    // 1. Check Admin credentials
-    if (
-      (u === ADMIN_CREDENTIALS.username || u === 'vipadmin') &&
-      p === ADMIN_CREDENTIALS.password
-    ) {
-      onLoginSuccess({
-        role: 'admin',
-        user: {
-          username: ADMIN_CREDENTIALS.username,
-          fullName: ADMIN_CREDENTIALS.displayName,
-        },
-      })
-      return
-    }
-
-    // 2. Check Customer accounts
+    // Check Customer accounts (Admin sign-in is only available via #admin with Supabase Auth)
     const matchedCustomer = customers.find(
       (c) => c.username.toLowerCase() === u && c.password === p
     )
@@ -69,7 +54,7 @@ export default function UnifiedLogin({
       return
     }
 
-    setError('Invalid username or password. Check the demo credentials below.')
+    setError('Invalid username or password.')
   }
 
   function handleRegister(e) {
@@ -80,7 +65,7 @@ export default function UnifiedLogin({
       setError('Please complete full name, username, password, and phone number.')
       return
     }
-    if (u === ADMIN_CREDENTIALS.username || u === 'vipadmin') {
+    if (u === 'admin' || u === 'vipadmin' || u === 'master 1') {
       setError('That username is reserved. Please pick a different username.')
       return
     }
@@ -98,16 +83,11 @@ export default function UnifiedLogin({
     })
   }
 
-  function fillDemo(type) {
+  function fillDemo() {
     setMode('login')
     setError('')
-    if (type === 'admin') {
-      setUsername(ADMIN_CREDENTIALS.username)
-      setPassword(ADMIN_CREDENTIALS.password)
-    } else {
-      setUsername('customer')
-      setPassword('vip123')
-    }
+    setUsername('customer')
+    setPassword('vip123')
   }
 
   return (
@@ -241,31 +221,18 @@ export default function UnifiedLogin({
               </button>
 
               <div className="quick-demo-panel">
-                <span className="quick-demo-title">QUICK DEMO ACCESS</span>
+                <span className="quick-demo-title">CUSTOMER DEMO ACCESS</span>
                 <div className="quick-demo-grid">
                   <button
                     type="button"
                     className="demo-role-btn"
-                    onClick={() => fillDemo('customer')}
+                    onClick={() => fillDemo()}
                   >
                     <User size={15} />
                     <div>
                       <strong>Customer View</strong>
                       <small>
                         <code>customer</code> / <code>vip123</code>
-                      </small>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    className="demo-role-btn"
-                    onClick={() => fillDemo('admin')}
-                  >
-                    <ShieldCheck size={15} />
-                    <div>
-                      <strong>Admin View</strong>
-                      <small>
-                        <code>admin</code> / <code>vip@2026</code>
                       </small>
                     </div>
                   </button>

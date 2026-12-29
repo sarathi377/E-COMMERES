@@ -271,4 +271,74 @@ export async function updateFeedbackInDb(fbId, patch) {
   return { ok: true }
 }
 
+// --- Admin Auth (Supabase Auth + app_metadata.role === 'admin') ---
+export function isAdminUser(user) {
+  return Boolean(user && user.app_metadata?.role === 'admin')
+}
+
+export async function signInAdmin(email, password) {
+  if (!isSupabaseConfigured) {
+    return {
+      ok: false,
+      error: 'Admin sign-in is unavailable because Supabase Auth is not configured.',
+    }
+  }
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: email.trim(),
+    password,
+  })
+  if (error) {
+    return { ok: false, error: error.message || 'Invalid email or password.' }
+  }
+  if (!isAdminUser(data?.user)) {
+    await supabase.auth.signOut()
+    return { ok: false, error: 'This account does not have admin access.' }
+  }
+  return {
+    ok: true,
+    user: {
+      id: data.user.id,
+      email: data.user.email,
+      username: data.user.email,
+      fullName: data.user.user_metadata?.full_name || data.user.email,
+    },
+  }
+}
+
+export async function signOutAdmin() {
+  if (!isSupabaseConfigured) return
+  await supabase.auth.signOut()
+}
+
+export async function getVerifiedAdminUser() {
+  if (!isSupabaseConfigured) return null
+  const { data, error } = await supabase.auth.getUser()
+  if (error || !isAdminUser(data?.user)) return null
+  return {
+    id: data.user.id,
+    email: data.user.email,
+    username: data.user.email,
+    fullName: data.user.user_metadata?.full_name || data.user.email,
+  }
+}
+
+export async function updateAdminPassword(newPassword) {
+  if (!isSupabaseConfigured) {
+    return { ok: false, error: 'Supabase Auth is not configured.' }
+  }
+  const { error } = await supabase.auth.updateUser({ password: newPassword })
+  if (error) {
+    return { ok: false, error: error.message || 'Could not update password.' }
+  }
+  return { ok: true }
+}
+
+export function subscribeToAuthChanges(callback) {
+  if (!isSupabaseConfigured) return () => {}
+  const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+    callback(session)
+  })
+  return () => data?.subscription?.unsubscribe()
+}
+
 export { isSupabaseConfigured }

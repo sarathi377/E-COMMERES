@@ -421,11 +421,8 @@ export function getInitialFeedback() {
   ]
 }
 
-export const ADMIN_CREDENTIALS = {
-  username: 'master 1',
-  password: 'Master1@vipmenswear',
-  displayName: 'Master 1',
-}
+// Admin authentication is handled exclusively via Supabase Auth (app_metadata.role === 'admin').
+// Never store plaintext admin passwords in client-side source code.
 
 export function getInitialCustomers() {
   return [

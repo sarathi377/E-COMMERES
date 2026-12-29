@@ -12,7 +12,6 @@ import {
   X,
 } from 'lucide-react'
 import {
-  ADMIN_CREDENTIALS,
   getInitialFeedback,
   getInitialOrders,
   PRODUCTS,
@@ -40,9 +39,15 @@ import {
   fetchOffersFromDb,
   fetchOrdersFromDb,
   fetchProductsFromDb,
+  getVerifiedAdminUser,
   insertFeedbackInDb,
   insertOrderInDb,
+  isAdminUser,
   isSupabaseConfigured,
+  signInAdmin,
+  signOutAdmin,
+  subscribeToAuthChanges,
+  updateAdminPassword,
   updateFeedbackInDb,
   updateOrderStatusInDb,
 } from './services/supabaseDb'
@@ -56,10 +61,14 @@ import { AboutPage, ContactPage } from './components/AboutContactPages'
 import './styles/streetwear.css'
 
 export default function App() {
-  const [authSession, setAuthSession] = useState(() => loadAuthSession())
-  const [activeView, setActiveView] = useState(() =>
-    loadAuthSession()?.role === 'admin' ? 'admin' : 'customer'
-  )
+  // Never trust a spoofed localStorage admin session; verify via Supabase Auth.
+  const [authSession, setAuthSession] = useState(() => {
+    const saved = loadAuthSession()
+    return saved?.role === 'customer' ? saved : null
+  })
+  const [adminUser, setAdminUser] = useState(null)
+  const [authChecking, setAuthChecking] = useState(isSupabaseConfigured)
+  const [activeView, setActiveView] = useState('customer')
   const [currentPage, setCurrentPage] = useState('home')
   const [selectedCategory, setSelectedCategory] = useState('All')
   const [selectedProduct, setSelectedProduct] = useState(PRODUCTS[0])
@@ -78,17 +87,56 @@ export default function App() {
     loadIntegrations(DEFAULT_INTEGRATIONS)
   )
 
+  // Clean up legacy insecure localStorage admin credentials and verify Supabase session
+  useEffect(() => {
+    try {
+      localStorage.removeItem('vip_admin_credentials')
+    } catch {
+      // ignore storage errors
+    }
+    if (!isSupabaseConfigured) {
+      setAuthChecking(false)
+      return
+    }
+    let cancelled = false
+    getVerifiedAdminUser().then((verifiedUser) => {
+      if (cancelled) return
+      setAdminUser(verifiedUser)
+      if (verifiedUser && window.location.hash === '#admin') {
+        setActiveView('admin')
+      }
+      setAuthChecking(false)
+    })
+    const unsubscribe = subscribeToAuthChanges((session) => {
+      if (cancelled) return
+      if (isAdminUser(session?.user)) {
+        setAdminUser({
+          id: session.user.id,
+          email: session.user.email,
+          username: session.user.email,
+          fullName: session.user.user_metadata?.full_name || session.user.email,
+        })
+      } else {
+        setAdminUser(null)
+        setActiveView((prev) => (prev === 'admin' ? 'customer' : prev))
+      }
+    })
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [])
+
+  // Fetch public catalog data on load (never fetch orders unless admin is verified)
   useEffect(() => {
     if (!isSupabaseConfigured) return
     let cancelled = false
     Promise.all([
-      fetchOrdersFromDb(),
       fetchFeedbackFromDb(),
       fetchProductsFromDb(),
       fetchOffersFromDb(),
-    ]).then(([dbOrders, dbFeedback, dbProducts, dbOffers]) => {
+    ]).then(([dbFeedback, dbProducts, dbOffers]) => {
       if (cancelled) return
-      if (Array.isArray(dbOrders) && dbOrders.length > 0) setOrders(dbOrders)
       if (Array.isArray(dbFeedback) && dbFeedback.length > 0) setFeedbackList(dbFeedback)
       if (Array.isArray(dbProducts) && dbProducts.length > 0) {
         setProducts(dbProducts)
@@ -103,6 +151,19 @@ export default function App() {
       cancelled = true
     }
   }, [])
+
+  // Fetch protected orders only when server-verified admin is signed in
+  useEffect(() => {
+    if (!isSupabaseConfigured || !adminUser) return
+    let cancelled = false
+    fetchOrdersFromDb().then((dbOrders) => {
+      if (cancelled) return
+      if (Array.isArray(dbOrders) && dbOrders.length > 0) setOrders(dbOrders)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [adminUser])
 
   const [cart, setCart] = useState(() => {
     try {
@@ -131,21 +192,16 @@ export default function App() {
       return []
     }
   })
-  const [adminCreds, setAdminCreds] = useState(() => {
-    try {
-      const saved = localStorage.getItem('vip_admin_credentials')
-      return saved ? JSON.parse(saved) : null
-    } catch {
-      return null
-    }
-  })
   const [isAdminRoute, setIsAdminRoute] = useState(
     () => window.location.hash === '#admin'
   )
-  const [adminUsername, setAdminUsername] = useState('')
+  const [adminEmail, setAdminEmail] = useState('')
   const [adminPassword, setAdminPassword] = useState('')
   const [showAdminPass, setShowAdminPass] = useState(false)
   const [adminError, setAdminError] = useState('')
+  const [adminSubmitting, setAdminSubmitting] = useState(false)
+  const [failedAttempts, setFailedAttempts] = useState(0)
+  const [lockedUntil, setLockedUntil] = useState(0)
 
   useEffect(() => {
     try {
@@ -162,40 +218,46 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange)
   }, [])
 
-  async function sha256Hex(text) {
-    if (!window.crypto?.subtle) return text
-    const buf = await window.crypto.subtle.digest(
-      'SHA-256',
-      new TextEncoder().encode(text)
-    )
-    return Array.from(new Uint8Array(buf))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('')
-  }
-
   async function handleAdminLogin(e) {
     e.preventDefault()
     setAdminError('')
-    const u = adminUsername.trim().toLowerCase()
-    const p = adminPassword.trim()
-    const activeCreds = adminCreds || ADMIN_CREDENTIALS
-    const expectedUser = (activeCreds.username || '').trim().toLowerCase()
-    const passMatches = activeCreds.passwordHash
-      ? (await sha256Hex(p)) === activeCreds.passwordHash
-      : p === activeCreds.password
 
-    if (u === expectedUser && passMatches) {
-      handleLoginSuccess({
-        role: 'admin',
-        user: {
-          username: activeCreds.username,
-          fullName: activeCreds.displayName || activeCreds.username,
-        },
-      })
-      setAdminUsername('')
+    const now = Date.now()
+    if (lockedUntil > now) {
+      const secs = Math.ceil((lockedUntil - now) / 1000)
+      setAdminError(`Too many failed attempts. Please wait ${secs}s and try again.`)
+      return
+    }
+
+    const email = adminEmail.trim()
+    const password = adminPassword
+    if (!email || !password) {
+      setAdminError('Please enter both admin email and password.')
+      return
+    }
+
+    setAdminSubmitting(true)
+    const res = await signInAdmin(email, password)
+    setAdminSubmitting(false)
+
+    if (res.ok) {
+      setFailedAttempts(0)
+      setLockedUntil(0)
+      setAdminUser(res.user)
+      setActiveView('admin')
+      setAdminEmail('')
       setAdminPassword('')
+      showToast('Signed in as Admin')
     } else {
-      setAdminError('Invalid admin username or password.')
+      const nextAttempts = failedAttempts + 1
+      setFailedAttempts(nextAttempts)
+      if (nextAttempts >= 5) {
+        setLockedUntil(Date.now() + 60_000)
+        setFailedAttempts(0)
+        setAdminError('Too many failed attempts. Sign-in locked for 60 seconds.')
+      } else {
+        setAdminError(res.error || 'Invalid admin email or password.')
+      }
     }
   }
 
@@ -336,7 +398,11 @@ export default function App() {
     }
   }
 
-  function handleSignOut() {
+  async function handleSignOut() {
+    if (adminUser) {
+      await signOutAdmin()
+      setAdminUser(null)
+    }
     setAuthSession(null)
     saveAuthSession(null)
     setActiveView('customer')
@@ -348,7 +414,7 @@ export default function App() {
     [cart]
   )
 
-  const isAdmin = authSession?.role === 'admin'
+  const isAdmin = Boolean(adminUser)
   const customerUser = authSession?.role === 'customer' ? authSession : null
 
   return (
@@ -441,7 +507,7 @@ export default function App() {
             </>
           )}
 
-          {authSession && (
+          {(authSession || isAdmin) && (
             <button
               type="button"
               className="vip-icon-btn"
@@ -477,84 +543,91 @@ export default function App() {
                 background: '#FFFFFF',
               }}
             >
-              <span className="vip-section-kicker">ADMIN ONLY</span>
-              <h1 className="vip-section-title" style={{ marginBottom: 16 }}>
+              <span className="vip-section-kicker">PROTECTED ADMIN ACCESS</span>
+              <h1 className="vip-section-title" style={{ marginBottom: 8 }}>
                 Admin Sign In
               </h1>
-              <form onSubmit={handleAdminLogin} style={{ display: 'grid', gap: 14 }}>
-                <input
-                  type="text"
-                  placeholder="Username"
-                  value={adminUsername}
-                  onChange={(e) => setAdminUsername(e.target.value)}
-                  style={{
-                    padding: '12px 14px',
-                    borderRadius: 8,
-                    border: '1.5px solid #111111',
-                    fontSize: 14,
-                  }}
-                />
-                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+              <p style={{ fontSize: 13, color: '#555555', margin: '0 0 18px' }}>
+                Secured with Supabase Auth. Only authorized admin accounts can access this portal.
+              </p>
+              {authChecking ? (
+                <p style={{ fontSize: 13, color: '#555555' }}>Verifying session…</p>
+              ) : (
+                <form onSubmit={handleAdminLogin} style={{ display: 'grid', gap: 14 }}>
                   <input
-                    type={showAdminPass ? 'text' : 'password'}
-                    placeholder="Password"
-                    value={adminPassword}
-                    onChange={(e) => setAdminPassword(e.target.value)}
+                    type="email"
+                    autoComplete="email"
+                    placeholder="Admin Email"
+                    value={adminEmail}
+                    onChange={(e) => setAdminEmail(e.target.value)}
+                    required
                     style={{
-                      width: '100%',
-                      padding: '12px 42px 12px 14px',
+                      padding: '12px 14px',
                       borderRadius: 8,
                       border: '1.5px solid #111111',
                       fontSize: 14,
                     }}
                   />
+                  <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                    <input
+                      type={showAdminPass ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      placeholder="Password"
+                      value={adminPassword}
+                      onChange={(e) => setAdminPassword(e.target.value)}
+                      required
+                      style={{
+                        width: '100%',
+                        padding: '12px 42px 12px 14px',
+                        borderRadius: 8,
+                        border: '1.5px solid #111111',
+                        fontSize: 14,
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminPass((v) => !v)}
+                      aria-label={showAdminPass ? 'Hide password' : 'Show password'}
+                      style={{
+                        position: 'absolute',
+                        right: 10,
+                        background: 'none',
+                        border: 'none',
+                        padding: 4,
+                        display: 'grid',
+                        placeItems: 'center',
+                        color: '#111111',
+                      }}
+                    >
+                      {showAdminPass ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                  {adminError && (
+                    <p style={{ color: '#c62828', fontSize: 13, margin: 0 }}>
+                      {adminError}
+                    </p>
+                  )}
                   <button
-                    type="button"
-                    onClick={() => setShowAdminPass((v) => !v)}
-                    aria-label={showAdminPass ? 'Hide password' : 'Show password'}
-                    style={{
-                      position: 'absolute',
-                      right: 10,
-                      background: 'none',
-                      border: 'none',
-                      padding: 4,
-                      display: 'grid',
-                      placeItems: 'center',
-                      color: '#111111',
-                    }}
+                    type="submit"
+                    className="btn-primary-yellow"
+                    disabled={adminSubmitting}
                   >
-                    {showAdminPass ? <EyeOff size={18} /> : <Eye size={18} />}
+                    {adminSubmitting ? 'Verifying…' : 'Sign In to Admin'}
                   </button>
-                </div>
-                {adminError && (
-                  <p style={{ color: '#c62828', fontSize: 13, margin: 0 }}>
-                    {adminError}
-                  </p>
-                )}
-                <button type="submit" className="btn-primary-yellow">
-                  Sign In to Admin
-                </button>
-              </form>
+                </form>
+              )}
             </div>
           </section>
         ) : activeView === 'admin' && isAdmin ? (
           <AdminPortal
-            adminUser={authSession?.user}
-            adminCreds={adminCreds || { username: ADMIN_CREDENTIALS.username, displayName: ADMIN_CREDENTIALS.displayName }}
+            adminUser={adminUser}
+            adminCreds={{ username: adminUser?.email || '', displayName: adminUser?.fullName || 'Admin' }}
             onUpdateAdminCreds={async (nextCreds) => {
-              const passwordHash = await sha256Hex(nextCreds.password)
-              const stored = {
-                username: nextCreds.username,
-                displayName: nextCreds.displayName || nextCreds.username,
-                passwordHash,
+              const res = await updateAdminPassword(nextCreds.password)
+              if (res.ok) {
+                showToast('Admin password updated')
               }
-              setAdminCreds(stored)
-              try {
-                localStorage.setItem('vip_admin_credentials', JSON.stringify(stored))
-              } catch {
-                // ignore storage errors
-              }
-              showToast('Admin credentials updated')
+              return res
             }}
             onLogout={handleSignOut}
             orders={orders}

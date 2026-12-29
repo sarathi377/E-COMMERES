@@ -522,7 +522,7 @@ export default function AdminPortal({
         </div>
       </div>
 
-      {/* Collapsible Admin Credentials Drawer */}
+      {/* Collapsible Admin Security Drawer */}
       {showSecurityPanel && (
         <div
           style={{
@@ -535,40 +535,36 @@ export default function AdminPortal({
             gap: 12,
           }}
         >
-          <strong style={{ fontSize: 13 }}>Update Admin Login:</strong>
-          <input
-            type="text"
-            placeholder="New Username"
-            value={newAdminUser}
-            onChange={(e) => setNewAdminUser(e.target.value)}
-            style={{ ...inputStyle, width: 190 }}
-          />
+          <strong style={{ fontSize: 13 }}>
+            Change Admin Password ({adminUser?.email || adminUser?.username}):
+          </strong>
           <input
             type="password"
-            placeholder="New Password"
+            placeholder="New Password (min 8 chars)"
             value={newAdminPass}
             onChange={(e) => setNewAdminPass(e.target.value)}
-            style={{ ...inputStyle, width: 190 }}
+            style={{ ...inputStyle, width: 220 }}
           />
           <button
             type="button"
             className="btn-primary-yellow"
             style={{ padding: '9px 18px', fontSize: 12 }}
-            onClick={() => {
-              if (!newAdminUser.trim() || !newAdminPass.trim()) {
-                setCredMsg('Enter both username and password')
+            onClick={async () => {
+              const trimmed = newAdminPass.trim()
+              if (trimmed.length < 8) {
+                setCredMsg('Password must be at least 8 characters.')
                 return
               }
-              onUpdateAdminCreds?.({
-                username: newAdminUser.trim(),
-                password: newAdminPass.trim(),
-                displayName: newAdminUser.trim(),
-              })
-              setNewAdminPass('')
-              setCredMsg('Credentials updated!')
+              const res = await onUpdateAdminCreds?.({ password: trimmed })
+              if (res?.ok) {
+                setNewAdminPass('')
+                setCredMsg('Password updated in Supabase Auth!')
+              } else {
+                setCredMsg(res?.error || 'Could not update password.')
+              }
             }}
           >
-            Save Login
+            Update Password
           </button>
           {credMsg && <span style={{ fontSize: 12, fontWeight: 700 }}>{credMsg}</span>}
         </div>
