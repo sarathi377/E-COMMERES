@@ -40,6 +40,7 @@ import {
   loadOffers,
   saveOffers,
 } from '../services/storeStorage'
+import { validateAddress, validatePhone } from '../utils/validation'
 import {
   deleteOfferFromDb,
   deleteProductFromDb,
@@ -175,6 +176,7 @@ export default function AdminPortal({
   const [mQty, setMQty] = useState(1)
   const [mQuality, setMQuality] = useState(QUALITY_OPTIONS[0])
   const [mPayment, setMPayment] = useState('Cash / Store Counter')
+  const [mError, setMError] = useState('')
 
   // Feedback reply drafts
   const [noteDrafts, setNoteDrafts] = useState({})
@@ -336,14 +338,28 @@ export default function AdminPortal({
 
   function handleManualOrderSubmit(e) {
     e.preventDefault()
+    setMError('')
     const product = PRODUCTS.find((p) => p.id === mProductId) || PRODUCTS[0]
     const qtyNum = Math.max(1, Number(mQty) || 1)
-    if (!mName.trim() || !mPhone.trim()) return
+    if (!mName.trim()) {
+      setMError('Please enter customer name.')
+      return
+    }
+    const phoneResult = validatePhone(mPhone, { required: true })
+    if (!phoneResult.valid) {
+      setMError(phoneResult.error)
+      return
+    }
+    const addressResult = validateAddress(mAddress, { required: false })
+    if (!addressResult.valid) {
+      setMError(addressResult.error)
+      return
+    }
 
     onAddManualOrder({
       customerName: mName.trim(),
-      phone: mPhone.trim(),
-      address: mAddress.trim() || SHOP_INFO.location,
+      phone: phoneResult.value,
+      address: addressResult.value || SHOP_INFO.location,
       quality: mQuality,
       paymentMethod: mPayment,
       status: 'Confirmed',
@@ -361,6 +377,7 @@ export default function AdminPortal({
 
     setMName('')
     setMPhone('')
+    setMError('')
     setMQty(1)
     setShowManualForm(false)
   }
@@ -1014,6 +1031,7 @@ export default function AdminPortal({
           {showManualForm && (
             <form
               onSubmit={handleManualOrderSubmit}
+              noValidate
               style={{
                 background: '#F7F7F7',
                 border: '1.5px solid #111111',
@@ -1026,8 +1044,28 @@ export default function AdminPortal({
               }}
             >
               <input type="text" placeholder="Customer Name *" value={mName} onChange={(e) => setMName(e.target.value)} required style={inputStyle} />
-              <input type="tel" placeholder="Phone Number *" value={mPhone} onChange={(e) => setMPhone(e.target.value)} required style={inputStyle} />
-              <input type="text" placeholder="Address" value={mAddress} onChange={(e) => setMAddress(e.target.value)} style={inputStyle} />
+              <input
+                type="tel"
+                inputMode="tel"
+                placeholder="Phone Number *"
+                value={mPhone}
+                onChange={(e) => {
+                  setMPhone(e.target.value)
+                  if (mError) setMError('')
+                }}
+                required
+                style={inputStyle}
+              />
+              <input
+                type="text"
+                placeholder="Address"
+                value={mAddress}
+                onChange={(e) => {
+                  setMAddress(e.target.value)
+                  if (mError) setMError('')
+                }}
+                style={inputStyle}
+              />
               <select value={mProductId} onChange={(e) => setMProductId(e.target.value)} style={inputStyle}>
                 {PRODUCTS.map((p) => (
                   <option key={p.id} value={p.id}>{p.name} — ₹{p.price}</option>
@@ -1052,6 +1090,11 @@ export default function AdminPortal({
               <button type="submit" className="btn-primary-yellow" style={{ padding: '10px 14px', fontSize: 12 }}>
                 Save Order
               </button>
+              {mError && (
+                <p style={{ gridColumn: '1 / -1', margin: 0, color: '#dc2626', fontSize: 12, fontWeight: 600 }} role="alert">
+                  {mError}
+                </p>
+              )}
             </form>
           )}
 

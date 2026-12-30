@@ -26,6 +26,7 @@ import {
   loadOffers,
   loadProducts,
 } from '../services/storeStorage'
+import { validateAddress, validatePhone } from '../utils/validation'
 
 export default function CustomerPortal({
   cart,
@@ -56,6 +57,7 @@ export default function CustomerPortal({
   const [paymentRef, setPaymentRef] = useState('')
   const [upiCopied, setUpiCopied] = useState(false)
   const [checkoutError, setCheckoutError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState({ phone: '', address: '' })
   const [lastOrder, setLastOrder] = useState(null)
 
   // Order lookup state
@@ -64,6 +66,7 @@ export default function CustomerPortal({
   // Feedback form state
   const [fbName, setFbName] = useState(customerUser?.fullName || '')
   const [fbPhone, setFbPhone] = useState(customerUser?.phone || '')
+  const [fbPhoneError, setFbPhoneError] = useState('')
   const [fbProduct, setFbProduct] = useState(PRODUCTS[0].name)
   const [fbRating, setFbRating] = useState(5)
   const [fbComment, setFbComment] = useState('')
@@ -180,10 +183,25 @@ export default function CustomerPortal({
       setCheckoutError('Please add at least one product to your bag first.')
       return
     }
-    if (!customerName.trim() || !phone.trim() || !address.trim()) {
-      setCheckoutError('Please fill in your name, phone number, and delivery address.')
+    if (!customerName.trim()) {
+      setCheckoutError('Please fill in your full name.')
       return
     }
+
+    const phoneResult = validatePhone(phone, { required: true })
+    const addressResult = validateAddress(address, { required: true })
+
+    if (!phoneResult.valid || !addressResult.valid) {
+      setFieldErrors({
+        phone: phoneResult.valid ? '' : phoneResult.error,
+        address: addressResult.valid ? '' : addressResult.error,
+      })
+      setCheckoutError('Please fix the highlighted customer details below.')
+      return
+    }
+
+    setFieldErrors({ phone: '', address: '' })
+
     if (paymentMethod === 'UPI' && !upiId) {
       setCheckoutError('UPI ID is not configured yet. Please choose WhatsApp Order or Cash on Delivery.')
       return
@@ -196,8 +214,8 @@ export default function CustomerPortal({
 
     const created = onPlaceOrder({
       customerName: customerName.trim(),
-      phone: phone.trim(),
-      address: address.trim(),
+      phone: phoneResult.value,
+      address: addressResult.value,
       quality,
       paymentMethod,
       paymentRef: paymentMethod === 'UPI' ? paymentRef.trim() : undefined,
@@ -215,6 +233,7 @@ export default function CustomerPortal({
     setCustomerName('')
     setPhone('')
     setAddress('')
+    setFieldErrors({ phone: '', address: '' })
     setPaymentRef('')
   }
 
@@ -222,9 +241,16 @@ export default function CustomerPortal({
     e.preventDefault()
     if (!fbName.trim() || !fbComment.trim()) return
 
+    const fbPhoneResult = validatePhone(fbPhone, { required: false })
+    if (!fbPhoneResult.valid) {
+      setFbPhoneError(fbPhoneResult.error)
+      return
+    }
+    setFbPhoneError('')
+
     onSubmitFeedback({
       customerName: fbName.trim(),
-      phone: fbPhone.trim() || 'Not provided',
+      phone: fbPhoneResult.value || 'Not provided',
       productName: fbProduct,
       rating: fbRating,
       comment: fbComment.trim(),
@@ -232,6 +258,7 @@ export default function CustomerPortal({
 
     setFbName('')
     setFbPhone('')
+    setFbPhoneError('')
     setFbComment('')
     setFbRating(5)
     setFbSuccess(true)
@@ -570,7 +597,7 @@ export default function CustomerPortal({
             )}
           </div>
 
-          <form className="portal-panel checkout-form" onSubmit={handleCheckoutSubmit}>
+          <form className="portal-panel checkout-form" onSubmit={handleCheckoutSubmit} noValidate>
             <h3>Customer Details &amp; Payment</h3>
             <label>
               Full Name *
@@ -585,19 +612,64 @@ export default function CustomerPortal({
               Phone Number (WhatsApp) *
               <input
                 type="tel"
+                inputMode="tel"
+                autoComplete="tel"
                 placeholder="+91 98XXX XXXXX"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                className={fieldErrors.phone ? 'input-invalid' : ''}
+                aria-invalid={Boolean(fieldErrors.phone)}
+                aria-describedby={fieldErrors.phone ? 'checkout-phone-error' : undefined}
+                onChange={(e) => {
+                  setPhone(e.target.value)
+                  if (fieldErrors.phone) {
+                    setFieldErrors((prev) => ({ ...prev, phone: '' }))
+                  }
+                }}
+                onBlur={() => {
+                  if (!phone.trim()) return
+                  const res = validatePhone(phone, { required: true })
+                  setFieldErrors((prev) => ({
+                    ...prev,
+                    phone: res.valid ? '' : res.error,
+                  }))
+                }}
               />
+              {fieldErrors.phone && (
+                <span className="field-error" id="checkout-phone-error" role="alert">
+                  {fieldErrors.phone}
+                </span>
+              )}
             </label>
             <label>
               Delivery Address / Pickup Note *
               <textarea
                 rows={3}
+                autoComplete="street-address"
                 placeholder="Door no, Street, Mylapore, Chennai (or Store Pickup)"
                 value={address}
-                onChange={(e) => setAddress(e.target.value)}
+                className={fieldErrors.address ? 'input-invalid' : ''}
+                aria-invalid={Boolean(fieldErrors.address)}
+                aria-describedby={fieldErrors.address ? 'checkout-address-error' : undefined}
+                onChange={(e) => {
+                  setAddress(e.target.value)
+                  if (fieldErrors.address) {
+                    setFieldErrors((prev) => ({ ...prev, address: '' }))
+                  }
+                }}
+                onBlur={() => {
+                  if (!address.trim()) return
+                  const res = validateAddress(address, { required: true })
+                  setFieldErrors((prev) => ({
+                    ...prev,
+                    address: res.valid ? '' : res.error,
+                  }))
+                }}
               />
+              {fieldErrors.address && (
+                <span className="field-error" id="checkout-address-error" role="alert">
+                  {fieldErrors.address}
+                </span>
+              )}
             </label>
             <label>
               Quality / Packaging Preference
@@ -830,10 +902,28 @@ export default function CustomerPortal({
               Phone Number (optional)
               <input
                 type="tel"
+                inputMode="tel"
+                autoComplete="tel"
                 placeholder="+91 9XXXX XXXXX"
                 value={fbPhone}
-                onChange={(e) => setFbPhone(e.target.value)}
+                className={fbPhoneError ? 'input-invalid' : ''}
+                aria-invalid={Boolean(fbPhoneError)}
+                aria-describedby={fbPhoneError ? 'fb-phone-error' : undefined}
+                onChange={(e) => {
+                  setFbPhone(e.target.value)
+                  if (fbPhoneError) setFbPhoneError('')
+                }}
+                onBlur={() => {
+                  if (!fbPhone.trim()) return
+                  const res = validatePhone(fbPhone, { required: false })
+                  setFbPhoneError(res.valid ? '' : res.error)
+                }}
               />
+              {fbPhoneError && (
+                <span className="field-error" id="fb-phone-error" role="alert">
+                  {fbPhoneError}
+                </span>
+              )}
             </label>
             <label>
               Product Purchased
@@ -841,7 +931,7 @@ export default function CustomerPortal({
                 value={fbProduct}
                 onChange={(e) => setFbProduct(e.target.value)}
               >
-                {PRODUCTS.map((p) => (
+                {products.map((p) => (
                   <option key={p.id} value={p.name}>
                     {p.name} ({p.priceLabel})
                   </option>

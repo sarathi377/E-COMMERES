@@ -11,6 +11,7 @@ import {
   UserPlus,
 } from 'lucide-react'
 import { SHOP_INFO } from '../data/storeData'
+import { validateAddress, validatePhone } from '../utils/validation'
 
 export default function UnifiedLogin({
   customers,
@@ -30,6 +31,7 @@ export default function UnifiedLogin({
   const [regPassword, setRegPassword] = useState('')
   const [regPhone, setRegPhone] = useState('')
   const [regAddress, setRegAddress] = useState('')
+  const [regFieldErrors, setRegFieldErrors] = useState({ phone: '', address: '' })
 
   function handleSignIn(e) {
     e.preventDefault()
@@ -61,11 +63,11 @@ export default function UnifiedLogin({
     e.preventDefault()
     setError('')
     const u = regUsername.trim().toLowerCase()
-    if (!regName.trim() || !u || !regPassword.trim() || !regPhone.trim()) {
-      setError('Please complete full name, username, password, and phone number.')
+    if (!regName.trim() || !u || !regPassword.trim()) {
+      setError('Please complete full name, username, and password.')
       return
     }
-    if (u === 'admin' || u === 'vipadmin' || u === 'master 1') {
+    if (u === 'admin' || u === 'vipadmin' || u === 'master' || u === 'master 1') {
       setError('That username is reserved. Please pick a different username.')
       return
     }
@@ -74,12 +76,26 @@ export default function UnifiedLogin({
       return
     }
 
+    const phoneResult = validatePhone(regPhone, { required: true })
+    const addressResult = validateAddress(regAddress, { required: false })
+
+    if (!phoneResult.valid || !addressResult.valid) {
+      setRegFieldErrors({
+        phone: phoneResult.valid ? '' : phoneResult.error,
+        address: addressResult.valid ? '' : addressResult.error,
+      })
+      setError('Please fix the highlighted phone number or address.')
+      return
+    }
+
+    setRegFieldErrors({ phone: '', address: '' })
+
     onRegisterCustomer({
       username: u,
       password: regPassword.trim(),
       fullName: regName.trim(),
-      phone: regPhone.trim(),
-      address: regAddress.trim() || SHOP_INFO.location,
+      phone: phoneResult.value,
+      address: addressResult.value || SHOP_INFO.location,
     })
   }
 
@@ -240,7 +256,7 @@ export default function UnifiedLogin({
               </div>
             </form>
           ) : (
-            <form onSubmit={handleRegister} className="auth-form">
+            <form onSubmit={handleRegister} className="auth-form" noValidate>
               <label>
                 Full Name *
                 <input
@@ -277,20 +293,64 @@ export default function UnifiedLogin({
                 Phone Number (WhatsApp) *
                 <input
                   type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
                   placeholder="+91 98XXX XXXXX"
                   value={regPhone}
-                  onChange={(e) => setRegPhone(e.target.value)}
-                  required
+                  className={regFieldErrors.phone ? 'input-invalid' : ''}
+                  aria-invalid={Boolean(regFieldErrors.phone)}
+                  aria-describedby={regFieldErrors.phone ? 'reg-phone-error' : undefined}
+                  onChange={(e) => {
+                    setRegPhone(e.target.value)
+                    if (regFieldErrors.phone) {
+                      setRegFieldErrors((prev) => ({ ...prev, phone: '' }))
+                    }
+                  }}
+                  onBlur={() => {
+                    if (!regPhone.trim()) return
+                    const res = validatePhone(regPhone, { required: true })
+                    setRegFieldErrors((prev) => ({
+                      ...prev,
+                      phone: res.valid ? '' : res.error,
+                    }))
+                  }}
                 />
+                {regFieldErrors.phone && (
+                  <span className="field-error" id="reg-phone-error" role="alert">
+                    {regFieldErrors.phone}
+                  </span>
+                )}
               </label>
               <label>
                 Delivery Address
                 <input
                   type="text"
-                  placeholder="Mylapore, Chennai"
+                  autoComplete="street-address"
+                  placeholder="Door no, Street, Mylapore, Chennai"
                   value={regAddress}
-                  onChange={(e) => setRegAddress(e.target.value)}
+                  className={regFieldErrors.address ? 'input-invalid' : ''}
+                  aria-invalid={Boolean(regFieldErrors.address)}
+                  aria-describedby={regFieldErrors.address ? 'reg-address-error' : undefined}
+                  onChange={(e) => {
+                    setRegAddress(e.target.value)
+                    if (regFieldErrors.address) {
+                      setRegFieldErrors((prev) => ({ ...prev, address: '' }))
+                    }
+                  }}
+                  onBlur={() => {
+                    if (!regAddress.trim()) return
+                    const res = validateAddress(regAddress, { required: false })
+                    setRegFieldErrors((prev) => ({
+                      ...prev,
+                      address: res.valid ? '' : res.error,
+                    }))
+                  }}
                 />
+                {regFieldErrors.address && (
+                  <span className="field-error" id="reg-address-error" role="alert">
+                    {regFieldErrors.address}
+                  </span>
+                )}
               </label>
 
               {error && <p className="form-error">{error}</p>}
