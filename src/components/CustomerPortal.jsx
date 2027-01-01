@@ -95,12 +95,29 @@ export default function CustomerPortal({
   const [savedAddresses, setSavedAddresses] = useState([])
   const [newAddrLabel, setNewAddrLabel] = useState('Home')
   const [newAddrLine, setNewAddrLine] = useState('')
+  const [lastSavedCheckout, setLastSavedCheckout] = useState(() => {
+    try {
+      const raw = localStorage.getItem('vip_last_checkout_details')
+      return raw ? JSON.parse(raw) : null
+    } catch {
+      return null
+    }
+  })
 
   useEffect(() => {
     if (customerUser?.id && isSupabaseConfigured) {
       fetchAddressesFromDb(customerUser.id).then(setSavedAddresses)
     }
   }, [customerUser?.id])
+
+  const phoneCheck = useMemo(() => validatePhone(phone, { required: true }), [phone])
+  const addressCheck = useMemo(() => validateAddress(address, { required: true }), [address])
+  const phoneDigitsCount = useMemo(() => {
+    const d = phone.replace(/\D/g, '')
+    if (d.startsWith('91') && d.length > 10) return d.slice(2).length
+    if (d.startsWith('0') && d.length > 10) return d.slice(1).length
+    return d.length
+  }, [phone])
 
   // Order lookup state
   const [lookupPhone, setLookupPhone] = useState('')
@@ -304,6 +321,18 @@ export default function CustomerPortal({
       })),
       total: finalPayable,
     })
+
+    try {
+      const savedPayload = {
+        customerName: customerName.trim(),
+        phone: phoneResult.value,
+        address: addressResult.value,
+      }
+      localStorage.setItem('vip_last_checkout_details', JSON.stringify(savedPayload))
+      setLastSavedCheckout(savedPayload)
+    } catch {
+      // ignore storage errors
+    }
 
     setLastOrder(created)
     setAppliedCoupon(null)
@@ -691,42 +720,103 @@ export default function CustomerPortal({
           </div>
 
           <form className="portal-panel checkout-form" onSubmit={handleCheckoutSubmit} noValidate>
-            <h3>Customer Details &amp; Payment</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <h3 style={{ margin: 0 }}>Customer Details &amp; Payment</h3>
+              {lastSavedCheckout && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomerName(lastSavedCheckout.customerName || '')
+                    setPhone(lastSavedCheckout.phone || '')
+                    setAddress(lastSavedCheckout.address || '')
+                    setFieldErrors({ phone: '', address: '' })
+                  }}
+                  style={{
+                    padding: '5px 10px',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    borderRadius: 999,
+                    border: '1px solid #111111',
+                    background: '#F4D500',
+                    color: '#111111',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Fill Last Used Details
+                </button>
+              )}
+            </div>
             <label>
               Full Name *
               <input
                 type="text"
+                autoComplete="name"
                 placeholder="e.g. Karthik Sundaram"
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
               />
             </label>
             <label>
-              Phone Number (WhatsApp) *
-              <input
-                type="tel"
-                inputMode="tel"
-                autoComplete="tel"
-                placeholder="+91 98XXX XXXXX"
-                value={phone}
-                className={fieldErrors.phone ? 'input-invalid' : ''}
-                aria-invalid={Boolean(fieldErrors.phone)}
-                aria-describedby={fieldErrors.phone ? 'checkout-phone-error' : undefined}
-                onChange={(e) => {
-                  setPhone(e.target.value)
-                  if (fieldErrors.phone) {
-                    setFieldErrors((prev) => ({ ...prev, phone: '' }))
-                  }
-                }}
-                onBlur={() => {
-                  if (!phone.trim()) return
-                  const res = validatePhone(phone, { required: true })
-                  setFieldErrors((prev) => ({
-                    ...prev,
-                    phone: res.valid ? '' : res.error,
-                  }))
-                }}
-              />
+              <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span>Phone Number (WhatsApp) *</span>
+                {phone.trim() && (
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: phoneCheck.valid ? '#1b5e20' : '#777777',
+                    }}
+                  >
+                    {phoneCheck.valid ? '✓ Verified' : `${Math.min(phoneDigitsCount, 10)}/10 digits`}
+                  </span>
+                )}
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    border: '1.5px solid #111111',
+                    background: '#F5F5F5',
+                    fontWeight: 700,
+                    fontSize: 13,
+                    flexShrink: 0,
+                  }}
+                >
+                  +91
+                </span>
+                <input
+                  type="tel"
+                  inputMode="numeric"
+                  autoComplete="tel-national"
+                  maxLength={15}
+                  placeholder="98765 43210"
+                  value={phone}
+                  className={fieldErrors.phone ? 'input-invalid' : ''}
+                  aria-invalid={Boolean(fieldErrors.phone)}
+                  aria-describedby={fieldErrors.phone ? 'checkout-phone-error' : undefined}
+                  onChange={(e) => {
+                    // Strip letters immediately so users cannot accidentally type invalid text
+                    const cleaned = e.target.value.replace(/[^\d\s\-+]/g, '')
+                    setPhone(cleaned)
+                    if (fieldErrors.phone) {
+                      setFieldErrors((prev) => ({ ...prev, phone: '' }))
+                    }
+                  }}
+                  onBlur={() => {
+                    if (!phone.trim()) return
+                    const res = validatePhone(phone, { required: true })
+                    if (res.valid) {
+                      setPhone(res.value)
+                    }
+                    setFieldErrors((prev) => ({
+                      ...prev,
+                      phone: res.valid ? '' : res.error,
+                    }))
+                  }}
+                  style={{ flex: 1 }}
+                />
+              </div>
               {fieldErrors.phone && (
                 <span className="field-error" id="checkout-phone-error" role="alert">
                   {fieldErrors.phone}
@@ -734,11 +824,67 @@ export default function CustomerPortal({
               )}
             </label>
             <label>
-              Delivery Address / Pickup Note *
+              <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span>Delivery Address / Pickup Note *</span>
+                {address.trim() && (
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: addressCheck.valid ? '#1b5e20' : '#777777',
+                    }}
+                  >
+                    {addressCheck.valid ? '✓ Verified' : 'Min 10 chars or Store Pickup'}
+                  </span>
+                )}
+              </span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '4px 0 6px' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddress('Store Pickup - Mylapore')
+                    setFieldErrors((prev) => ({ ...prev, address: '' }))
+                  }}
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    borderRadius: 999,
+                    border: '1px solid #111111',
+                    background: address.toLowerCase().includes('store pickup') ? '#F4D500' : '#F5F5F5',
+                    color: '#111111',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Store Pickup (Mylapore)
+                </button>
+                {savedAddresses[0] && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const a = savedAddresses[0]
+                      setAddress(`${a.address_line}, ${a.city} ${a.pincode}`)
+                      setFieldErrors((prev) => ({ ...prev, address: '' }))
+                    }}
+                    style={{
+                      padding: '4px 10px',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      borderRadius: 999,
+                      border: '1px solid #111111',
+                      background: '#F5F5F5',
+                      color: '#111111',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Use {savedAddresses[0].label} Address
+                  </button>
+                )}
+              </div>
               <textarea
                 rows={3}
                 autoComplete="street-address"
-                placeholder="Door no, Street, Mylapore, Chennai (or Store Pickup)"
+                placeholder="Door no, Street, Mylapore, Chennai - 600004 (or tap Store Pickup above)"
                 value={address}
                 className={fieldErrors.address ? 'input-invalid' : ''}
                 aria-invalid={Boolean(fieldErrors.address)}
