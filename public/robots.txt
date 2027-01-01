@@ -1,4 +1,5 @@
 User-agent: *
 Allow: /
+Disallow: /admin
 
-Sitemap: https://vipmenswear.in/sitemap.xml
+Sitemap: https://vipmenswear.netlify.app/sitemap.xml

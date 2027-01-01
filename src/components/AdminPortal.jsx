@@ -49,8 +49,9 @@ import {
   upsertProductInDb,
 } from '../services/supabaseDb'
 import PosInvoice from './PosInvoice'
+import AdminMarketingPanel from '../features/admin/AdminMarketingPanel'
 
-const ORDER_STATUSES = ['Pending', 'Confirmed', 'Packed', 'Delivered']
+const ORDER_STATUSES = ['Pending', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Cancelled', 'Returned']
 
 const cardBoxStyle = {
   background: '#FFFFFF',
@@ -416,6 +417,7 @@ export default function AdminPortal({
     { id: 'customers', label: `Orders (${orders.length})`, icon: Users },
     { id: 'pos', label: 'POS & GST', icon: Receipt },
     { id: 'catalog', label: `Catalog (${catalogProducts.length})`, icon: PlusCircle },
+    { id: 'marketing', label: 'Coupons & Banners', icon: Tag },
     { id: 'feedback', label: `Reviews (${feedbackList.length})`, icon: MessageSquare },
     { id: 'integrations', label: 'Store & APIs', icon: Database },
   ]
@@ -1201,6 +1203,8 @@ export default function AdminPortal({
       {/* TAB 3: POS & GST BILLING */}
       {tab === 'pos' && <PosInvoice inventory={inventory} onConfirmSale={handlePosSale} />}
 
+      {tab === 'marketing' && <AdminMarketingPanel />}
+
       {/* TAB 4: CATALOG & OFFERS */}
       {tab === 'catalog' && (
         <div style={{ display: 'grid', gap: 20 }}>
@@ -1650,6 +1654,36 @@ export default function AdminPortal({
             </div>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 18 }}>
+              <button
+                type="button"
+                className="btn-primary-yellow"
+                onClick={() => {
+                  const header = 'Order ID,Customer,Phone,Status,Payment,Total,Date\n'
+                  const rows = orders
+                    .map((o) =>
+                      [
+                        o.id,
+                        `"${String(o.customerName || '').replace(/"/g, '""')}"`,
+                        `"${String(o.phone || '')}"`,
+                        o.status,
+                        o.paymentMethod,
+                        o.total,
+                        o.createdAt,
+                      ].join(',')
+                    )
+                    .join('\n')
+                  const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' })
+                  const url = URL.createObjectURL(blob)
+                  const a = document.createElement('a')
+                  a.href = url
+                  a.download = `vip-menswear-sales-${new Date().toISOString().slice(0, 10)}.csv`
+                  a.click()
+                  URL.revokeObjectURL(url)
+                }}
+                style={{ fontSize: 12 }}
+              >
+                <Download size={14} /> Export Sales CSV
+              </button>
               <button type="button" className="btn-outline-black" onClick={handleExportJson} style={{ fontSize: 12 }}>
                 <Download size={14} /> Export JSON Backup
               </button>

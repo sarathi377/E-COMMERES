@@ -24,15 +24,31 @@ export const SHOP_INFO = {
 
 export const CATEGORIES = ['All', 'Shirt', 'Pant', 'T-Shirt', 'Combo']
 
+export const STORE_CATEGORIES = [
+  'All',
+  'Shirts',
+  'T-Shirts',
+  'Formal Shirts',
+  'Casual Shirts',
+  'Baggy Pants',
+  'Cargo Pants',
+  'Jeans',
+  'Combo Offers',
+]
+
 export const STREETWEAR_CATEGORIES = [
   'All',
+  'Shirts',
+  'T-Shirts',
+  'Formal Shirts',
+  'Casual Shirts',
   'Baggy Pants',
   'Korean Baggy Pants',
   'Cargo Pants',
+  'Jeans',
   'Oversized T-Shirts',
-  'Casual Shirts',
   'Premium Shirts',
-  'Combos',
+  'Combo Offers',
 ]
 
 export const SPECIAL_OFFERS = [

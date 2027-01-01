@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import {
   Eye,
   EyeOff,
@@ -35,10 +36,15 @@ import {
   saveProducts,
 } from './services/storeStorage'
 import {
+  createOrderSecureInDb,
+  fetchBannersFromDb,
+  fetchCategoriesFromDb,
+  fetchCustomerOrdersFromDb,
   fetchFeedbackFromDb,
   fetchOffersFromDb,
   fetchOrdersFromDb,
   fetchProductsFromDb,
+  fetchStoreSettingsFromDb,
   getVerifiedAdminUser,
   insertFeedbackInDb,
   insertOrderInDb,
@@ -61,6 +67,8 @@ import { AboutPage, ContactPage } from './components/AboutContactPages'
 import './styles/streetwear.css'
 
 export default function App() {
+  const navigate = useNavigate()
+  const location = useLocation()
   // Never trust a spoofed localStorage admin session; verify via Supabase Auth.
   const [authSession, setAuthSession] = useState(() => {
     const saved = loadAuthSession()
@@ -82,10 +90,47 @@ export default function App() {
   )
   const [products, setProducts] = useState(() => loadProducts(PRODUCTS))
   const [offers, setOffers] = useState(() => loadOffers())
+  const [banners, setBanners] = useState([])
+  const [storeSettings, setStoreSettings] = useState({
+    delivery_charge: 49,
+    free_delivery_above: 999,
+    cod_enabled: true,
+  })
   const [customers, setCustomers] = useState(() => loadCustomers([]))
   const [integrations, setIntegrations] = useState(() =>
     loadIntegrations(DEFAULT_INTEGRATIONS)
   )
+
+  // Sync URL pathname -> currentPage & selectedProduct
+  useEffect(() => {
+    const p = location.pathname.replace(/\/+$/, '') || '/'
+    if (p === '/admin' || location.hash === '#admin') {
+      setIsAdminRoute(true)
+      return
+    }
+    setIsAdminRoute(false)
+    if (p === '/') setCurrentPage('home')
+    else if (p === '/shop') setCurrentPage('shop')
+    else if (p.startsWith('/category/')) {
+      const slug = decodeURIComponent(p.replace('/category/', ''))
+      setSelectedCategory(slug.replace(/-/g, ' '))
+      setCurrentPage('shop')
+    } else if (p.startsWith('/product/')) {
+      const pid = decodeURIComponent(p.replace('/product/', ''))
+      const found = products.find((item) => item.id === pid)
+      if (found) setSelectedProduct(found)
+      setCurrentPage('product')
+    } else if (p === '/offers') setCurrentPage('offers')
+    else if (p === '/about') setCurrentPage('about')
+    else if (p === '/contact') setCurrentPage('contact')
+    else if (p === '/cart' || p === '/checkout') {
+      setCurrentPage('cart')
+      setCustomerTab('checkout')
+    } else if (p === '/account') {
+      setCurrentPage('account')
+      setCustomerTab('orders')
+    }
+  }, [location.pathname, location.hash, products])
 
   // Clean up legacy insecure localStorage admin credentials and verify Supabase session
   useEffect(() => {
@@ -120,6 +165,26 @@ export default function App() {
       } else {
         setAdminUser(null)
         setActiveView((prev) => (prev === 'admin' ? 'customer' : prev))
+        if (session?.user) {
+          const cust = {
+            role: 'customer',
+            id: session.user.id,
+            email: session.user.email,
+            fullName: session.user.user_metadata?.full_name || session.user.email,
+            phone: session.user.user_metadata?.phone || '',
+          }
+          setAuthSession(cust)
+          saveAuthSession(cust)
+          fetchCustomerOrdersFromDb(session.user.id).then((custOrders) => {
+            if (Array.isArray(custOrders) && custOrders.length > 0) {
+              setOrders((prev) => {
+                const map = new Map(prev.map((o) => [o.id, o]))
+                for (const co of custOrders) map.set(co.id, co)
+                return Array.from(map.values())
+              })
+            }
+          })
+        }
       }
     })
     return () => {
@@ -136,7 +201,10 @@ export default function App() {
       fetchFeedbackFromDb(),
       fetchProductsFromDb(),
       fetchOffersFromDb(),
-    ]).then(([dbFeedback, dbProducts, dbOffers]) => {
+      fetchBannersFromDb(),
+      fetchStoreSettingsFromDb(),
+      fetchCategoriesFromDb(),
+    ]).then(([dbFeedback, dbProducts, dbOffers, dbBanners, dbSettings]) => {
       if (cancelled) return
       if (Array.isArray(dbFeedback) && dbFeedback.length > 0) setFeedbackList(dbFeedback)
       if (Array.isArray(dbProducts) && dbProducts.length > 0) {
@@ -147,6 +215,8 @@ export default function App() {
         setOffers(dbOffers)
         saveOffers(dbOffers)
       }
+      if (Array.isArray(dbBanners)) setBanners(dbBanners)
+      if (dbSettings) setStoreSettings(dbSettings)
     })
     return () => {
       cancelled = true
@@ -328,12 +398,29 @@ export default function App() {
     setMobileMenuOpen(false)
     if (page === 'cart' || page === 'checkout') setCustomerTab('checkout')
     if (page === 'account') setCustomerTab('orders')
+    const routeMap = {
+      home: '/',
+      shop: '/shop',
+      offers: '/offers',
+      about: '/about',
+      contact: '/contact',
+      cart: '/cart',
+      checkout: '/checkout',
+      account: '/account',
+      admin: '/admin',
+    }
+    if (routeMap[page] && location.pathname !== routeMap[page]) {
+      navigate(routeMap[page])
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   function handleSelectProduct(product) {
     setSelectedProduct(product)
-    navigateTo('product')
+    setCurrentPage('product')
+    setMobileMenuOpen(false)
+    navigate(`/product/${encodeURIComponent(product.id)}`)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   function handleToggleWishlist(productId) {
@@ -396,13 +483,21 @@ export default function App() {
     setOrders((prev) => [newOrder, ...prev])
     setMyOrderIds((prev) => [newOrder.id, ...prev])
     setCart([])
-    insertOrderInDb(newOrder).then((res) => {
+    createOrderSecureInDb(newOrder).then((res) => {
       if (isSupabaseConfigured && !res?.ok) {
-        showToast('Order saved locally, but cloud sync failed. Please check connection.')
+        showToast(res?.error?.message || 'Order saved locally, but cloud sync failed.')
       }
     })
     showToast(`Order ${newOrder.id} placed!`)
     return newOrder
+  }
+
+  function handleCancelOrder(orderId) {
+    setOrders((prev) =>
+      prev.map((o) => (o.id === orderId && o.status === 'Pending' ? { ...o, status: 'Cancelled' } : o))
+    )
+    updateOrderStatusInDb(orderId, 'Cancelled')
+    showToast(`Order ${orderId} cancelled`)
   }
 
   function handleSubmitFeedback(entry) {
@@ -715,6 +810,9 @@ export default function App() {
             {currentPage === 'home' && (
               <HomePage
                 products={products}
+                orders={orders}
+                feedbackList={feedbackList}
+                banners={banners}
                 onNavigate={navigateTo}
                 onSelectCategory={setSelectedCategory}
                 onSelectProduct={handleSelectProduct}
@@ -727,6 +825,7 @@ export default function App() {
             {currentPage === 'shop' && (
               <ShopPage
                 products={products}
+                orders={orders}
                 selectedCategory={selectedCategory}
                 onSelectCategory={setSelectedCategory}
                 onSelectProduct={handleSelectProduct}
@@ -773,15 +872,31 @@ export default function App() {
                   onUpdateCartQty={handleUpdateCartQty}
                   onRemoveCartItem={handleRemoveCartItem}
                   onPlaceOrder={handlePlaceOrder}
+                  onCancelOrder={handleCancelOrder}
                   orders={orders}
                   feedbackList={feedbackList}
                   onSubmitFeedback={handleSubmitFeedback}
                   activeTab={customerTab}
                   onChangeTab={setCustomerTab}
                   customerUser={customerUser}
+                  onCustomerAuthSuccess={(user) => {
+                    const cust = {
+                      role: 'customer',
+                      id: user.id,
+                      email: user.email,
+                      fullName: user.user_metadata?.full_name || user.email,
+                      phone: user.user_metadata?.phone || '',
+                    }
+                    setAuthSession(cust)
+                    saveAuthSession(cust)
+                    showToast('Signed in successfully!')
+                  }}
                   myOrderIds={myOrderIds}
                   products={products}
                   offers={offers}
+                  wishlist={wishlist}
+                  onToggleWishlist={handleToggleWishlist}
+                  storeSettings={storeSettings}
                 />
               </div>
             )}

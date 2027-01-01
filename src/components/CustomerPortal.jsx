@@ -26,7 +26,20 @@ import {
   loadOffers,
   loadProducts,
 } from '../services/storeStorage'
-import { validateAddress, validatePhone } from '../utils/validation'
+import {
+  validateAddress,
+  validatePhone,
+} from '../utils/validation'
+import {
+  deleteAddressFromDb,
+  fetchAddressesFromDb,
+  isSupabaseConfigured,
+  resetCustomerPassword,
+  signInCustomer,
+  signUpCustomer,
+  upsertAddressInDb,
+  validateCouponInDb,
+} from '../services/supabaseDb'
 
 export default function CustomerPortal({
   cart,
@@ -34,15 +47,20 @@ export default function CustomerPortal({
   onUpdateCartQty,
   onRemoveCartItem,
   onPlaceOrder,
+  onCancelOrder,
   orders,
   feedbackList,
   onSubmitFeedback,
   activeTab,
   onChangeTab,
   customerUser,
+  onCustomerAuthSuccess,
   myOrderIds = [],
   products: propProducts,
   offers: propOffers,
+  wishlist = [],
+  onToggleWishlist,
+  storeSettings = { delivery_charge: 49, free_delivery_above: 999, cod_enabled: true },
 }) {
   const [selectedCategory, setSelectedCategory] = useState('All')
   const [searchQuery, setSearchQuery] = useState('')
@@ -59,6 +77,30 @@ export default function CustomerPortal({
   const [checkoutError, setCheckoutError] = useState('')
   const [fieldErrors, setFieldErrors] = useState({ phone: '', address: '' })
   const [lastOrder, setLastOrder] = useState(null)
+
+  // Coupon & delivery state
+  const [couponInput, setCouponInput] = useState('')
+  const [appliedCoupon, setAppliedCoupon] = useState(null)
+  const [couponMsg, setCouponMsg] = useState('')
+  const [couponBusy, setCouponBusy] = useState(false)
+
+  // Customer Auth & Addresses state
+  const [authMode, setAuthMode] = useState('login')
+  const [authEmail, setAuthEmail] = useState('')
+  const [authPassword, setAuthPassword] = useState('')
+  const [authFullName, setAuthFullName] = useState('')
+  const [authPhone, setAuthPhone] = useState('')
+  const [authMsg, setAuthMsg] = useState('')
+  const [authBusy, setAuthBusy] = useState(false)
+  const [savedAddresses, setSavedAddresses] = useState([])
+  const [newAddrLabel, setNewAddrLabel] = useState('Home')
+  const [newAddrLine, setNewAddrLine] = useState('')
+
+  useEffect(() => {
+    if (customerUser?.id && isSupabaseConfigured) {
+      fetchAddressesFromDb(customerUser.id).then(setSavedAddresses)
+    }
+  }, [customerUser?.id])
 
   // Order lookup state
   const [lookupPhone, setLookupPhone] = useState('')
@@ -109,6 +151,32 @@ export default function CustomerPortal({
     () => cart.reduce((sum, item) => sum + item.unitPrice * item.qty, 0),
     [cart]
   )
+
+  const couponDiscount = appliedCoupon?.discount ? Number(appliedCoupon.discount) : 0
+  const discountedSubtotal = Math.max(0, cartTotal - couponDiscount)
+  const deliveryCharge =
+    cart.length === 0
+      ? 0
+      : discountedSubtotal >= Number(storeSettings?.free_delivery_above ?? 999)
+        ? 0
+        : Number(storeSettings?.delivery_charge ?? 49)
+  const finalPayable = discountedSubtotal + deliveryCharge
+  const razorpayConfigured = Boolean(import.meta.env.VITE_RAZORPAY_KEY_ID)
+
+  async function handleApplyCoupon() {
+    if (!couponInput.trim()) return
+    setCouponBusy(true)
+    setCouponMsg('')
+    const res = await validateCouponInDb(couponInput.trim(), cartTotal)
+    setCouponBusy(false)
+    if (res?.valid) {
+      setAppliedCoupon({ code: res.code, discount: res.discount })
+      setCouponMsg(res.message)
+    } else {
+      setAppliedCoupon(null)
+      setCouponMsg(res?.message || 'Invalid coupon code.')
+    }
+  }
 
   const upiId = (SHOP_INFO.upiId || '').trim()
   const upiDeepLink = useMemo(() => {
@@ -210,6 +278,10 @@ export default function CustomerPortal({
       setCheckoutError('Please enter your UPI Transaction / UTR Reference ID after paying.')
       return
     }
+    if (paymentMethod === 'Razorpay' && !razorpayConfigured) {
+      setCheckoutError('Razorpay credentials are not configured yet. Please choose WhatsApp Order, Cash on Delivery, or UPI.')
+      return
+    }
     setCheckoutError('')
 
     const created = onPlaceOrder({
@@ -219,6 +291,10 @@ export default function CustomerPortal({
       quality,
       paymentMethod,
       paymentRef: paymentMethod === 'UPI' ? paymentRef.trim() : undefined,
+      couponCode: appliedCoupon?.code || undefined,
+      subtotal: cartTotal,
+      discountAmount: couponDiscount,
+      deliveryCharge,
       items: cart.map((item) => ({
         productId: item.productId,
         name: item.name,
@@ -226,10 +302,13 @@ export default function CustomerPortal({
         qty: item.qty,
         unitPrice: item.unitPrice,
       })),
-      total: cartTotal,
+      total: finalPayable,
     })
 
     setLastOrder(created)
+    setAppliedCoupon(null)
+    setCouponInput('')
+    setCouponMsg('')
     setCustomerName('')
     setPhone('')
     setAddress('')
@@ -293,6 +372,20 @@ export default function CustomerPortal({
             onClick={() => onChangeTab('checkout')}
           >
             <ShoppingBag size={14} /> Bag &amp; Checkout ({cartCount})
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'wishlist' ? 'portal-tab active' : 'portal-tab'}
+            onClick={() => onChangeTab('wishlist')}
+          >
+            Wishlist ({wishlist.length})
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'account' ? 'portal-tab active' : 'portal-tab'}
+            onClick={() => onChangeTab('account')}
+          >
+            {customerUser ? 'My Profile' : 'Sign In / Register'}
           </button>
           <button
             type="button"
@@ -688,7 +781,7 @@ export default function CustomerPortal({
             <div className="payment-methods">
               <span>Payment &amp; API Channel</span>
               <div className="payment-options">
-                {['WhatsApp Order', 'UPI', 'Cash on Delivery'].map((method) => (
+                {['WhatsApp Order', 'UPI', 'Cash on Delivery', 'Razorpay'].map((method) => (
                   <button
                     key={method}
                     type="button"
@@ -703,6 +796,76 @@ export default function CustomerPortal({
                     <CreditCard size={13} /> {method}
                   </button>
                 ))}
+              </div>
+            </div>
+
+            {paymentMethod === 'Razorpay' && !razorpayConfigured && (
+              <div
+                style={{
+                  border: '1.5px solid #111111',
+                  borderRadius: 12,
+                  padding: 14,
+                  background: '#F5F5F5',
+                  fontSize: 13,
+                }}
+              >
+                <strong>Razorpay Online Payment (Setup Required):</strong> Add{' '}
+                <code>VITE_RAZORPAY_KEY_ID</code> and server verification credentials to enable instant card/netbanking checkout. Please use WhatsApp Order, UPI, or Cash on Delivery meanwhile.
+              </div>
+            )}
+
+            {/* Coupon & Order Breakdown */}
+            <div
+              style={{
+                border: '1.5px solid #111111',
+                borderRadius: 12,
+                padding: 14,
+                background: '#F5F5F5',
+                display: 'grid',
+                gap: 10,
+              }}
+            >
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  type="text"
+                  placeholder="Have a coupon code?"
+                  value={couponInput}
+                  onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                  style={{ flex: 1 }}
+                />
+                <button
+                  type="button"
+                  className="btn-outline-black"
+                  onClick={handleApplyCoupon}
+                  disabled={couponBusy || cart.length === 0}
+                >
+                  {couponBusy ? 'Checking…' : 'Apply'}
+                </button>
+              </div>
+              {couponMsg && (
+                <small style={{ fontWeight: 600, color: appliedCoupon ? '#1b5e20' : '#c62828' }}>
+                  {couponMsg}
+                </small>
+              )}
+              <div style={{ display: 'grid', gap: 4, fontSize: 13 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>Subtotal</span>
+                  <span>₹{cartTotal.toLocaleString('en-IN')}</span>
+                </div>
+                {couponDiscount > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', color: '#1b5e20', fontWeight: 600 }}>
+                    <span>Coupon ({appliedCoupon?.code})</span>
+                    <span>-₹{couponDiscount.toLocaleString('en-IN')}</span>
+                  </div>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>Delivery</span>
+                  <span>{deliveryCharge === 0 ? 'FREE' : `₹${deliveryCharge}`}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, fontSize: 15, borderTop: '1px solid #D9D9D9', paddingTop: 6 }}>
+                  <span>Total Payable</span>
+                  <span>₹{finalPayable.toLocaleString('en-IN')}</span>
+                </div>
               </div>
             </div>
 
@@ -811,7 +974,7 @@ export default function CustomerPortal({
             {checkoutError && <p className="form-error">{checkoutError}</p>}
 
             <button type="submit" className="gold-button full-btn">
-              Place Order · ₹{cartTotal.toLocaleString('en-IN')}
+              Place Order · ₹{finalPayable.toLocaleString('en-IN')}
             </button>
 
             <a
@@ -870,12 +1033,283 @@ export default function CustomerPortal({
                     {order.quality} · {order.paymentMethod}
                     {order.paymentRef ? ` (${order.paymentRef})` : ''}
                   </span>
-                  <strong>₹{order.total.toLocaleString('en-IN')}</strong>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    {order.status === 'Pending' && onCancelOrder && (
+                      <button
+                        type="button"
+                        onClick={() => onCancelOrder(order.id)}
+                        style={{
+                          padding: '4px 10px',
+                          fontSize: 11,
+                          fontWeight: 700,
+                          borderRadius: 6,
+                          border: '1px solid #c62828',
+                          background: '#FFFFFF',
+                          color: '#c62828',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Cancel Order
+                      </button>
+                    )}
+                    <strong>₹{order.total.toLocaleString('en-IN')}</strong>
+                  </div>
                 </div>
               </div>
             ))}
             {matchingOrders.length === 0 && (
               <p className="muted-dark">No orders matched that phone number or ID.</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'wishlist' && (
+        <div className="portal-panel">
+          <h3>Saved Wishlist ({wishlist.length})</h3>
+          {wishlist.length === 0 ? (
+            <p className="muted-dark">Your wishlist is empty. Tap the heart icon on any product to save it here.</p>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 16 }}>
+              {products
+                .filter((p) => wishlist.includes(p.id))
+                .map((p) => (
+                  <div
+                    key={p.id}
+                    style={{
+                      border: '1.5px solid #111111',
+                      borderRadius: 12,
+                      padding: 12,
+                      display: 'grid',
+                      gap: 10,
+                    }}
+                  >
+                    <img
+                      src={p.image}
+                      alt={p.name}
+                      style={{ width: '100%', aspectRatio: '4 / 5', objectFit: 'cover', borderRadius: 8 }}
+                    />
+                    <strong>{p.name}</strong>
+                    <span>{p.priceLabel}</span>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn-primary-yellow"
+                        style={{ flex: 1, padding: '8px 10px', fontSize: 12 }}
+                        onClick={() => onAddToCart(p, 'M', 1)}
+                      >
+                        Move to Cart
+                      </button>
+                      {onToggleWishlist && (
+                        <button
+                          type="button"
+                          className="btn-outline-black"
+                          style={{ padding: '8px 10px', fontSize: 12 }}
+                          onClick={() => onToggleWishlist(p.id)}
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'account' && (
+        <div className="checkout-layout">
+          <div className="portal-panel">
+            {customerUser ? (
+              <div style={{ display: 'grid', gap: 12 }}>
+                <h3>Welcome, {customerUser.fullName || customerUser.email}</h3>
+                <p className="muted-dark">
+                  Email: {customerUser.email} {customerUser.phone ? `· ${customerUser.phone}` : ''}
+                </p>
+                <h4 style={{ margin: '12px 0 4px' }}>Saved Delivery Addresses</h4>
+                {savedAddresses.map((addr) => (
+                  <div
+                    key={addr.id}
+                    style={{
+                      border: '1px solid #D9D9D9',
+                      borderRadius: 10,
+                      padding: 12,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 10,
+                    }}
+                  >
+                    <div>
+                      <strong>{addr.label}</strong>
+                      <div style={{ fontSize: 13, color: '#555555' }}>
+                        {addr.address_line}, {addr.city} {addr.pincode}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn-outline-black"
+                        style={{ padding: '5px 10px', fontSize: 11 }}
+                        onClick={() => {
+                          setAddress(`${addr.address_line}, ${addr.city} ${addr.pincode}`)
+                          onChangeTab('checkout')
+                        }}
+                      >
+                        Use
+                      </button>
+                      <button
+                        type="button"
+                        style={{ padding: '5px 10px', fontSize: 11, border: '1px solid #c62828', borderRadius: 6, background: '#fff', color: '#c62828' }}
+                        onClick={async () => {
+                          await deleteAddressFromDb(addr.id)
+                          setSavedAddresses((prev) => prev.filter((a) => a.id !== addr.id))
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault()
+                    if (!newAddrLine.trim() || !customerUser?.id) return
+                    const res = await upsertAddressInDb({
+                      user_id: customerUser.id,
+                      label: newAddrLabel,
+                      recipient_name: customerUser.fullName || 'Customer',
+                      phone: customerUser.phone || '+91 98765 43210',
+                      address_line: newAddrLine.trim(),
+                      city: 'Chennai',
+                      state: 'Tamil Nadu',
+                      pincode: '600004',
+                    })
+                    if (res.ok && res.data) {
+                      setSavedAddresses((prev) => [res.data, ...prev])
+                      setNewAddrLine('')
+                    }
+                  }}
+                  style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}
+                >
+                  <input
+                    type="text"
+                    placeholder="Label (Home/Work)"
+                    value={newAddrLabel}
+                    onChange={(e) => setNewAddrLabel(e.target.value)}
+                    style={{ width: 120 }}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Door no, Street, Area, Pincode"
+                    value={newAddrLine}
+                    onChange={(e) => setNewAddrLine(e.target.value)}
+                    style={{ flex: 1, minWidth: 200 }}
+                  />
+                  <button type="submit" className="btn-primary-yellow">
+                    Save Address
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gap: 14 }}>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {['login', 'register', 'reset'].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={authMode === m ? 'portal-tab active' : 'portal-tab'}
+                      onClick={() => {
+                        setAuthMode(m)
+                        setAuthMsg('')
+                      }}
+                    >
+                      {m === 'login' ? 'Sign In' : m === 'register' ? 'Register' : 'Reset Password'}
+                    </button>
+                  ))}
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault()
+                    setAuthBusy(true)
+                    setAuthMsg('')
+                    if (authMode === 'login') {
+                      const res = await signInCustomer(authEmail, authPassword)
+                      if (res.ok) {
+                        onCustomerAuthSuccess?.(res.user)
+                        setAuthMsg('Signed in successfully!')
+                      } else {
+                        setAuthMsg(res.error || 'Sign-in failed.')
+                      }
+                    } else if (authMode === 'register') {
+                      const res = await signUpCustomer({
+                        email: authEmail,
+                        password: authPassword,
+                        fullName: authFullName,
+                        phone: authPhone,
+                      })
+                      if (res.ok) {
+                        if (res.session) onCustomerAuthSuccess?.(res.user)
+                        setAuthMsg('Account created! Please check your email if verification is required.')
+                      } else {
+                        setAuthMsg(res.error || 'Registration failed.')
+                      }
+                    } else {
+                      const res = await resetCustomerPassword(authEmail)
+                      setAuthMsg(res.ok ? 'Password reset email sent!' : res.error || 'Failed to send reset email.')
+                    }
+                    setAuthBusy(false)
+                  }}
+                  style={{ display: 'grid', gap: 10, maxWidth: 420 }}
+                >
+                  {authMode === 'register' && (
+                    <>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Full Name"
+                        value={authFullName}
+                        onChange={(e) => setAuthFullName(e.target.value)}
+                      />
+                      <input
+                        type="tel"
+                        required
+                        placeholder="10-digit Mobile Number"
+                        value={authPhone}
+                        onChange={(e) => setAuthPhone(e.target.value)}
+                      />
+                    </>
+                  )}
+                  <input
+                    type="email"
+                    required
+                    placeholder="Email Address"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                  />
+                  {authMode !== 'reset' && (
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      placeholder="Password (min 6 chars)"
+                      value={authPassword}
+                      onChange={(e) => setAuthPassword(e.target.value)}
+                    />
+                  )}
+                  {authMsg && <p style={{ margin: 0, fontSize: 13, fontWeight: 600 }}>{authMsg}</p>}
+                  <button type="submit" className="gold-button" disabled={authBusy}>
+                    {authBusy
+                      ? 'Please wait…'
+                      : authMode === 'login'
+                        ? 'Sign In'
+                        : authMode === 'register'
+                          ? 'Create Account'
+                          : 'Send Reset Link'}
+                  </button>
+                </form>
+              </div>
             )}
           </div>
         </div>

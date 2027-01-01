@@ -10,10 +10,13 @@ function mapProductFromDb(row) {
     maxPrice: row.max_price ?? undefined,
     originalPrice: row.original_price ?? undefined,
     discountLabel: row.discount_label || undefined,
+    discountPercentage: row.discount_percentage != null ? Number(row.discount_percentage) : undefined,
     priceLabel: row.price_label,
     quality: row.quality || 'Premium Export Grade',
     description: row.description || '',
     image: row.image || '',
+    images: Array.isArray(row.images) && row.images.length > 0 ? row.images : (row.image ? [row.image] : []),
+    sizes: Array.isArray(row.sizes) && row.sizes.length > 0 ? row.sizes : undefined,
     badge: row.badge || undefined,
     colors: row.colors || undefined,
     variants: row.variants || undefined,
@@ -21,6 +24,9 @@ function mapProductFromDb(row) {
     sku: row.sku || undefined,
     hsn: row.hsn || '6205',
     gstRate: row.gst_rate ?? 5,
+    status: row.status || 'active',
+    isFeatured: Boolean(row.is_featured),
+    isNewArrival: Boolean(row.is_new_arrival),
     createdAt: row.created_at,
   }
 }
@@ -35,10 +41,13 @@ function mapProductToDb(p) {
     max_price: p.maxPrice != null ? Number(p.maxPrice) : null,
     original_price: p.originalPrice != null ? Number(p.originalPrice) : null,
     discount_label: p.discountLabel || null,
+    discount_percentage: p.discountPercentage != null ? Number(p.discountPercentage) : 0,
     price_label: p.priceLabel || `₹${p.price}`,
     quality: p.quality || 'Premium Export Grade',
     description: p.description || '',
     image: p.image || '',
+    images: Array.isArray(p.images) ? p.images : (p.image ? [p.image] : []),
+    sizes: Array.isArray(p.sizes) ? p.sizes : ['S', 'M', 'L', 'XL', 'XXL'],
     badge: p.badge || null,
     colors: p.colors || null,
     variants: p.variants || null,
@@ -46,21 +55,31 @@ function mapProductToDb(p) {
     sku: p.sku || null,
     hsn: p.hsn || '6205',
     gst_rate: Number(p.gstRate ?? 5),
+    status: p.status || 'active',
+    is_featured: Boolean(p.isFeatured),
+    is_new_arrival: Boolean(p.isNewArrival),
   }
 }
 
 function mapOrderFromDb(row) {
   return {
     id: row.id,
+    userId: row.user_id || undefined,
     customerName: row.customer_name,
     phone: row.phone,
     address: row.address,
     items: Array.isArray(row.items) ? row.items : [],
+    subtotal: row.subtotal != null ? Number(row.subtotal) : Number(row.total) || 0,
+    discountAmount: Number(row.discount_amount) || 0,
+    deliveryCharge: Number(row.delivery_charge) || 0,
+    couponCode: row.coupon_code || undefined,
     total: Number(row.total) || 0,
     quality: row.quality || '',
     paymentMethod: row.payment_method || 'WhatsApp Order',
     paymentRef: row.payment_ref || undefined,
+    paymentStatus: row.payment_status || 'pending',
     status: row.status || 'Pending',
+    cancellationReason: row.cancellation_reason || undefined,
     createdAt: row.created_at,
   }
 }
@@ -348,6 +367,223 @@ export function subscribeToAuthChanges(callback) {
     callback(session)
   })
   return () => data?.subscription?.unsubscribe()
+}
+
+// --- Customer Auth & Profile ---
+export async function signUpCustomer({ email, password, fullName, phone }) {
+  if (!isSupabaseConfigured) return { ok: false, error: 'Supabase is not configured.' }
+  const { data, error } = await supabase.auth.signUp({
+    email: email.trim(),
+    password,
+    options: {
+      data: { full_name: fullName.trim(), phone: phone.trim() },
+    },
+  })
+  if (error) return { ok: false, error: error.message }
+  if (data?.user) {
+    await supabase.from('profiles').upsert({
+      id: data.user.id,
+      full_name: fullName.trim(),
+      phone: phone.trim(),
+      email: email.trim(),
+      role: 'customer',
+    })
+  }
+  return { ok: true, user: data?.user || null, session: data?.session || null }
+}
+
+export async function signInCustomer(email, password) {
+  if (!isSupabaseConfigured) return { ok: false, error: 'Supabase is not configured.' }
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: email.trim(),
+    password,
+  })
+  if (error) return { ok: false, error: error.message }
+  return { ok: true, user: data.user, session: data.session }
+}
+
+export async function resetCustomerPassword(email) {
+  if (!isSupabaseConfigured) return { ok: false, error: 'Supabase is not configured.' }
+  const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+    redirectTo: `${window.location.origin}/account`,
+  })
+  if (error) return { ok: false, error: error.message }
+  return { ok: true }
+}
+
+export async function fetchCustomerProfile(userId) {
+  if (!isSupabaseConfigured || !userId) return null
+  const { data, error } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle()
+  if (error) return null
+  return data
+}
+
+export async function upsertCustomerProfile(profile) {
+  if (!isSupabaseConfigured || !profile?.id) return { ok: false }
+  const { error } = await supabase.from('profiles').upsert({
+    id: profile.id,
+    full_name: profile.fullName || '',
+    phone: profile.phone || '',
+    email: profile.email || '',
+    updated_at: new Date().toISOString(),
+  })
+  return error ? { ok: false, error } : { ok: true }
+}
+
+export async function fetchCustomerOrdersFromDb(userId) {
+  if (!isSupabaseConfigured || !userId) return null
+  const { data, error } = await supabase
+    .from('orders')
+    .select('*')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+  if (error) return null
+  return data.map(mapOrderFromDb)
+}
+
+// --- Addresses & Wishlists ---
+export async function fetchAddressesFromDb(userId) {
+  if (!isSupabaseConfigured || !userId) return []
+  const { data, error } = await supabase
+    .from('addresses')
+    .select('*')
+    .eq('user_id', userId)
+    .order('is_default', { ascending: false })
+  if (error) return []
+  return data
+}
+
+export async function upsertAddressInDb(address) {
+  if (!isSupabaseConfigured || !address?.user_id) return { ok: false }
+  const { data, error } = await supabase.from('addresses').upsert(address).select().single()
+  return error ? { ok: false, error } : { ok: true, data }
+}
+
+export async function deleteAddressFromDb(id) {
+  if (!isSupabaseConfigured) return { ok: false }
+  const { error } = await supabase.from('addresses').delete().eq('id', id)
+  return error ? { ok: false, error } : { ok: true }
+}
+
+// --- Secure Order & Coupon RPCs ---
+export async function validateCouponInDb(code, subtotal) {
+  if (!isSupabaseConfigured) return { valid: false, message: 'Coupons require online database connection.' }
+  const { data, error } = await supabase.rpc('validate_coupon_preview', {
+    p_code: code,
+    p_subtotal: Number(subtotal) || 0,
+  })
+  if (error) return { valid: false, message: 'Unable to validate coupon right now.' }
+  return data
+}
+
+export async function createOrderSecureInDb(order) {
+  if (!isSupabaseConfigured) return { ok: false }
+  const { data, error } = await supabase.rpc('create_order_secure', {
+    p_order_id: order.id,
+    p_customer_name: order.customerName,
+    p_phone: order.phone,
+    p_address: order.address,
+    p_items: order.items || [],
+    p_payment_method: order.paymentMethod || 'WhatsApp Order',
+    p_payment_ref: order.paymentRef || null,
+    p_quality: order.quality || 'Premium Export Grade',
+    p_coupon_code: order.couponCode || null,
+  })
+  if (error) {
+    // Graceful fallback if v2 RPC hasn't been deployed to Supabase yet
+    if (error.message?.includes('create_order_secure')) {
+      return insertOrderInDb(order)
+    }
+    return { ok: false, error }
+  }
+  return { ok: true, data }
+}
+
+// --- Categories, Coupons, Banners, Settings & Newsletter ---
+export async function fetchCategoriesFromDb() {
+  if (!isSupabaseConfigured) return null
+  const { data, error } = await supabase.from('categories').select('*').order('sort_order', { ascending: true })
+  return error ? null : data
+}
+
+export async function upsertCategoryInDb(cat) {
+  if (!isSupabaseConfigured) return { ok: false }
+  const { error } = await supabase.from('categories').upsert(cat, { onConflict: 'id' })
+  return error ? { ok: false, error } : { ok: true }
+}
+
+export async function deleteCategoryFromDb(id) {
+  if (!isSupabaseConfigured) return { ok: false }
+  const { error } = await supabase.from('categories').delete().eq('id', id)
+  return error ? { ok: false, error } : { ok: true }
+}
+
+export async function fetchCouponsFromDb() {
+  if (!isSupabaseConfigured) return null
+  const { data, error } = await supabase.from('coupons').select('*').order('created_at', { ascending: false })
+  return error ? null : data
+}
+
+export async function upsertCouponInDb(coupon) {
+  if (!isSupabaseConfigured) return { ok: false }
+  const { error } = await supabase.from('coupons').upsert(coupon, { onConflict: 'id' })
+  return error ? { ok: false, error } : { ok: true }
+}
+
+export async function deleteCouponFromDb(id) {
+  if (!isSupabaseConfigured) return { ok: false }
+  const { error } = await supabase.from('coupons').delete().eq('id', id)
+  return error ? { ok: false, error } : { ok: true }
+}
+
+export async function fetchBannersFromDb() {
+  if (!isSupabaseConfigured) return null
+  const { data, error } = await supabase.from('banners').select('*').order('created_at', { ascending: false })
+  return error ? null : data
+}
+
+export async function upsertBannerInDb(banner) {
+  if (!isSupabaseConfigured) return { ok: false }
+  const { error } = await supabase.from('banners').upsert(banner, { onConflict: 'id' })
+  return error ? { ok: false, error } : { ok: true }
+}
+
+export async function deleteBannerFromDb(id) {
+  if (!isSupabaseConfigured) return { ok: false }
+  const { error } = await supabase.from('banners').delete().eq('id', id)
+  return error ? { ok: false, error } : { ok: true }
+}
+
+export async function fetchStoreSettingsFromDb() {
+  if (!isSupabaseConfigured) return null
+  const { data, error } = await supabase.from('store_settings').select('*').eq('id', 'default').maybeSingle()
+  return error ? null : data
+}
+
+export async function upsertStoreSettingsInDb(settings) {
+  if (!isSupabaseConfigured) return { ok: false }
+  const { error } = await supabase.from('store_settings').upsert({ ...settings, id: 'default', updated_at: new Date().toISOString() })
+  return error ? { ok: false, error } : { ok: true }
+}
+
+export async function subscribeNewsletterInDb(email) {
+  if (!isSupabaseConfigured) return { ok: true, localOnly: true }
+  const { error } = await supabase.from('newsletter_subscribers').insert({ email: email.trim().toLowerCase() })
+  if (error && error.code === '23505') return { ok: true, alreadySubscribed: true }
+  return error ? { ok: false, error } : { ok: true }
+}
+
+export async function uploadProductImageInDb(file, folder = 'products') {
+  if (!isSupabaseConfigured || !file) return { ok: false, error: 'Supabase not configured.' }
+  const ext = file.name?.split('.').pop() || 'jpg'
+  const fileName = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`
+  const { error } = await supabase.storage.from('product-images').upload(fileName, file, {
+    cacheControl: '3600',
+    upsert: false,
+  })
+  if (error) return { ok: false, error: error.message }
+  const { data } = supabase.storage.from('product-images').getPublicUrl(fileName)
+  return { ok: true, url: data?.publicUrl || '' }
 }
 
 export { isSupabaseConfigured }
