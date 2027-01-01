@@ -12,6 +12,7 @@ import {
   Check,
   Download,
   RotateCcw,
+  RefreshCw,
   ExternalLink,
   Receipt,
   KeyRound,
@@ -84,6 +85,7 @@ export default function AdminPortal({
   integrations,
   onUpdateOrderStatus,
   onAddManualOrder,
+  onRefreshOrders,
   onUpdateFeedback,
   onSaveIntegrations,
   onResetDemoData,
@@ -185,8 +187,8 @@ export default function AdminPortal({
 
   const stats = useMemo(() => calculateRevenueStats(orders), [orders])
   const bestSellers = useMemo(
-    () => getBestSellingProducts(orders, PRODUCTS),
-    [orders]
+    () => getBestSellingProducts(orders, catalogProducts),
+    [orders, catalogProducts]
   )
 
   const maxMonthlyRevenue = useMemo(() => {
@@ -1018,14 +1020,37 @@ export default function AdminPortal({
                 )}
               </div>
             </div>
-            <button
-              type="button"
-              className="btn-primary-yellow"
-              style={{ padding: '10px 16px', fontSize: 12 }}
-              onClick={() => setShowManualForm((v) => !v)}
-            >
-              <PlusCircle size={15} /> {showManualForm ? 'Close Form' : 'Add Store Order'}
-            </button>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              {onRefreshOrders && (
+                <button
+                  type="button"
+                  onClick={onRefreshOrders}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '10px 14px',
+                    borderRadius: 999,
+                    border: '1.5px solid #111111',
+                    background: '#FFFFFF',
+                    color: '#111111',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <RefreshCw size={14} /> Refresh
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-primary-yellow"
+                style={{ padding: '10px 16px', fontSize: 12 }}
+                onClick={() => setShowManualForm((v) => !v)}
+              >
+                <PlusCircle size={15} /> {showManualForm ? 'Close Form' : 'Add Store Order'}
+              </button>
+            </div>
           </div>
 
           {showManualForm && (
@@ -1067,7 +1092,7 @@ export default function AdminPortal({
                 style={inputStyle}
               />
               <select value={mProductId} onChange={(e) => setMProductId(e.target.value)} style={inputStyle}>
-                {PRODUCTS.map((p) => (
+                {catalogProducts.map((p) => (
                   <option key={p.id} value={p.id}>{p.name} — ₹{p.price}</option>
                 ))}
               </select>

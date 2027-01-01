@@ -276,19 +276,38 @@ export function isAdminUser(user) {
   return Boolean(user && user.app_metadata?.role === 'admin')
 }
 
-export async function signInAdmin(email, password) {
+const ADMIN_USERNAME_DOMAIN = 'vipmenswear.com'
+
+function resolveAdminEmail(identifier) {
+  const cleaned = identifier.trim()
+  if (cleaned.includes('@')) return cleaned
+  return `${cleaned.toLowerCase()}@${ADMIN_USERNAME_DOMAIN}`
+}
+
+function formatAdminUser(user) {
+  const username = user.user_metadata?.username || user.email
+  return {
+    id: user.id,
+    email: user.email,
+    username,
+    fullName: user.user_metadata?.full_name || username,
+  }
+}
+
+export async function signInAdmin(identifier, password) {
   if (!isSupabaseConfigured) {
     return {
       ok: false,
       error: 'Admin sign-in is unavailable because Supabase Auth is not configured.',
     }
   }
+  const email = resolveAdminEmail(identifier)
   const { data, error } = await supabase.auth.signInWithPassword({
-    email: email.trim(),
+    email,
     password,
   })
   if (error) {
-    return { ok: false, error: error.message || 'Invalid email or password.' }
+    return { ok: false, error: error.message || 'Invalid username or password.' }
   }
   if (!isAdminUser(data?.user)) {
     await supabase.auth.signOut()
@@ -296,12 +315,7 @@ export async function signInAdmin(email, password) {
   }
   return {
     ok: true,
-    user: {
-      id: data.user.id,
-      email: data.user.email,
-      username: data.user.email,
-      fullName: data.user.user_metadata?.full_name || data.user.email,
-    },
+    user: formatAdminUser(data.user),
   }
 }
 
@@ -314,12 +328,7 @@ export async function getVerifiedAdminUser() {
   if (!isSupabaseConfigured) return null
   const { data, error } = await supabase.auth.getUser()
   if (error || !isAdminUser(data?.user)) return null
-  return {
-    id: data.user.id,
-    email: data.user.email,
-    username: data.user.email,
-    fullName: data.user.user_metadata?.full_name || data.user.email,
-  }
+  return formatAdminUser(data.user)
 }
 
 export async function updateAdminPassword(newPassword) {

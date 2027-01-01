@@ -1,7 +1,8 @@
 import { ShoppingBag, Tag } from 'lucide-react'
 import { SPECIAL_OFFERS } from '../data/storeData'
 
-export default function OffersPage({ onAddOfferToCart, onBrowseCategory }) {
+export default function OffersPage({ offers = [], onAddOfferToCart, onBrowseCategory }) {
+  const activeCustomOffers = offers.filter((o) => o.active)
   return (
     <section className="vip-section">
       <div className="vip-section-head">
@@ -13,6 +14,49 @@ export default function OffersPage({ onAddOfferToCart, onBrowseCategory }) {
           <h1 className="vip-section-title">VIP Special Offers</h1>
         </div>
       </div>
+
+      {activeCustomOffers.length > 0 && (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+            gap: 14,
+            marginBottom: 24,
+          }}
+        >
+          {activeCustomOffers.map((offer) => (
+            <div
+              key={offer.id}
+              style={{
+                border: '2px solid #111111',
+                borderRadius: 12,
+                padding: 16,
+                background: '#FFD400',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 800,
+                  letterSpacing: 1,
+                  textTransform: 'uppercase',
+                }}
+              >
+                {offer.badge || 'LIVE OFFER'}
+              </span>
+              <strong style={{ fontSize: 17 }}>{offer.title}</strong>
+              {offer.subtitle && (
+                <span style={{ fontSize: 13, color: '#222222' }}>
+                  {offer.subtitle}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="vip-offers-grid">
         {SPECIAL_OFFERS.map((offer) => (

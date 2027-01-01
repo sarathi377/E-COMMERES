@@ -110,11 +110,12 @@ export default function App() {
     const unsubscribe = subscribeToAuthChanges((session) => {
       if (cancelled) return
       if (isAdminUser(session?.user)) {
+        const username = session.user.user_metadata?.username || session.user.email
         setAdminUser({
           id: session.user.id,
           email: session.user.email,
-          username: session.user.email,
-          fullName: session.user.user_metadata?.full_name || session.user.email,
+          username,
+          fullName: session.user.user_metadata?.full_name || username,
         })
       } else {
         setAdminUser(null)
@@ -152,16 +153,34 @@ export default function App() {
     }
   }, [])
 
-  // Fetch protected orders only when server-verified admin is signed in
+  async function refreshOrdersFromDb() {
+    if (!isSupabaseConfigured || !adminUser) return
+    const [dbOrders, dbFeedback] = await Promise.all([
+      fetchOrdersFromDb(),
+      fetchFeedbackFromDb(),
+    ])
+    if (Array.isArray(dbOrders)) setOrders(dbOrders)
+    if (Array.isArray(dbFeedback)) setFeedbackList(dbFeedback)
+  }
+
+  // Fetch protected orders and latest feedback when server-verified admin is signed in (auto-refresh every 15s)
   useEffect(() => {
     if (!isSupabaseConfigured || !adminUser) return
     let cancelled = false
-    fetchOrdersFromDb().then((dbOrders) => {
-      if (cancelled) return
-      if (Array.isArray(dbOrders) && dbOrders.length > 0) setOrders(dbOrders)
-    })
+    const sync = () => {
+      Promise.all([fetchOrdersFromDb(), fetchFeedbackFromDb()]).then(
+        ([dbOrders, dbFeedback]) => {
+          if (cancelled) return
+          if (Array.isArray(dbOrders)) setOrders(dbOrders)
+          if (Array.isArray(dbFeedback)) setFeedbackList(dbFeedback)
+        }
+      )
+    }
+    sync()
+    const timer = setInterval(sync, 15_000)
     return () => {
       cancelled = true
+      clearInterval(timer)
     }
   }, [adminUser])
 
@@ -237,7 +256,7 @@ export default function App() {
     const email = adminEmail.trim()
     const password = adminPassword
     if (!email || !password) {
-      setAdminError('Please enter both admin email and password.')
+      setAdminError('Please enter both admin username/email and password.')
       return
     }
 
@@ -261,7 +280,7 @@ export default function App() {
         setFailedAttempts(0)
         setAdminError('Too many failed attempts. Sign-in locked for 60 seconds.')
       } else {
-        setAdminError(res.error || 'Invalid admin email or password.')
+        setAdminError(res.error || 'Invalid admin username or password.')
       }
     }
   }
@@ -370,13 +389,18 @@ export default function App() {
   function handlePlaceOrder(orderPayload) {
     const newOrder = {
       id: `VIP-${Math.floor(1050 + Math.random() * 8900)}`,
+      status: 'Pending',
       ...orderPayload,
       createdAt: new Date().toISOString(),
     }
     setOrders((prev) => [newOrder, ...prev])
     setMyOrderIds((prev) => [newOrder.id, ...prev])
     setCart([])
-    insertOrderInDb(newOrder)
+    insertOrderInDb(newOrder).then((res) => {
+      if (isSupabaseConfigured && !res?.ok) {
+        showToast('Order saved locally, but cloud sync failed. Please check connection.')
+      }
+    })
     showToast(`Order ${newOrder.id} placed!`)
     return newOrder
   }
@@ -560,9 +584,9 @@ export default function App() {
               ) : (
                 <form onSubmit={handleAdminLogin} style={{ display: 'grid', gap: 14 }}>
                   <input
-                    type="email"
-                    autoComplete="email"
-                    placeholder="Admin Email"
+                    type="text"
+                    autoComplete="username"
+                    placeholder="Admin Username or Email"
                     value={adminEmail}
                     onChange={(e) => setAdminEmail(e.target.value)}
                     required
@@ -626,7 +650,7 @@ export default function App() {
         ) : activeView === 'admin' && isAdmin ? (
           <AdminPortal
             adminUser={adminUser}
-            adminCreds={{ username: adminUser?.email || '', displayName: adminUser?.fullName || 'Admin' }}
+            adminCreds={{ username: adminUser?.username || adminUser?.email || '', displayName: adminUser?.fullName || 'Admin' }}
             onUpdateAdminCreds={async (nextCreds) => {
               const res = await updateAdminPassword(nextCreds.password)
               if (res.ok) {
@@ -647,14 +671,23 @@ export default function App() {
               updateOrderStatusInDb(orderId, status)
               showToast(`Order ${orderId} updated to ${status}`)
             }}
+            onRefreshOrders={async () => {
+              await refreshOrdersFromDb()
+              showToast('Orders synced')
+            }}
             onAddManualOrder={(orderPayload) => {
               const newOrder = {
                 id: `VIP-${Math.floor(1050 + Math.random() * 8900)}`,
+                status: 'Confirmed',
                 ...orderPayload,
                 createdAt: new Date().toISOString(),
               }
               setOrders((prev) => [newOrder, ...prev])
-              insertOrderInDb(newOrder)
+              insertOrderInDb(newOrder).then((res) => {
+                if (isSupabaseConfigured && !res?.ok) {
+                  showToast('Saved locally, but cloud sync failed.')
+                }
+              })
               showToast(`Order ${newOrder.id} recorded`)
             }}
             feedbackList={feedbackList}
@@ -717,6 +750,7 @@ export default function App() {
 
             {currentPage === 'offers' && (
               <OffersPage
+                offers={offers}
                 onAddOfferToCart={handleAddToCart}
                 onBrowseCategory={(cat) => {
                   setSelectedCategory(cat)
