@@ -193,33 +193,39 @@ export default function App() {
     }
   }, [])
 
-  // Fetch public catalog data on load (never fetch orders unless admin is verified)
+  // Fetch public catalog data on load and when window regains focus so remaining stock stays fresh
   useEffect(() => {
     if (!isSupabaseConfigured) return
     let cancelled = false
-    Promise.all([
-      fetchFeedbackFromDb(),
-      fetchProductsFromDb(),
-      fetchOffersFromDb(),
-      fetchBannersFromDb(),
-      fetchStoreSettingsFromDb(),
-      fetchCategoriesFromDb(),
-    ]).then(([dbFeedback, dbProducts, dbOffers, dbBanners, dbSettings]) => {
-      if (cancelled) return
-      if (Array.isArray(dbFeedback) && dbFeedback.length > 0) setFeedbackList(dbFeedback)
-      if (Array.isArray(dbProducts) && dbProducts.length > 0) {
-        setProducts(dbProducts)
-        saveProducts(dbProducts)
-      }
-      if (Array.isArray(dbOffers) && dbOffers.length > 0) {
-        setOffers(dbOffers)
-        saveOffers(dbOffers)
-      }
-      if (Array.isArray(dbBanners)) setBanners(dbBanners)
-      if (dbSettings) setStoreSettings(dbSettings)
-    })
+    const syncCatalog = () => {
+      Promise.all([
+        fetchFeedbackFromDb(),
+        fetchProductsFromDb(),
+        fetchOffersFromDb(),
+        fetchBannersFromDb(),
+        fetchStoreSettingsFromDb(),
+        fetchCategoriesFromDb(),
+      ]).then(([dbFeedback, dbProducts, dbOffers, dbBanners, dbSettings]) => {
+        if (cancelled) return
+        if (Array.isArray(dbFeedback) && dbFeedback.length > 0) setFeedbackList(dbFeedback)
+        if (Array.isArray(dbProducts) && dbProducts.length > 0) {
+          setProducts(dbProducts)
+          saveProducts(dbProducts)
+        }
+        if (Array.isArray(dbOffers) && dbOffers.length > 0) {
+          setOffers(dbOffers)
+          saveOffers(dbOffers)
+        }
+        if (Array.isArray(dbBanners)) setBanners(dbBanners)
+        if (dbSettings) setStoreSettings(dbSettings)
+      })
+    }
+    syncCatalog()
+    const onFocus = () => syncCatalog()
+    window.addEventListener('focus', onFocus)
     return () => {
       cancelled = true
+      window.removeEventListener('focus', onFocus)
     }
   }, [])
 
@@ -435,6 +441,23 @@ export default function App() {
     const productId = product.productId || product.id
     const size = sizeArg || product.size || 'M'
     const unitPrice = product.unitPrice ?? product.price ?? 399
+    const liveProduct = products.find((p) => p.id === productId)
+    const maxStock = liveProduct ? (liveProduct.stock ?? 20) : (product.stock ?? 20)
+
+    if (maxStock <= 0) {
+      showToast(`${product.name} is currently out of stock`)
+      return
+    }
+
+    const currentInCartForProduct = cart
+      .filter((item) => item.productId === productId)
+      .reduce((sum, item) => sum + item.qty, 0)
+
+    if (currentInCartForProduct + qty > maxStock) {
+      showToast(`Only ${maxStock} left in stock for ${product.name}`)
+      return
+    }
+
     setCart((prev) => {
       const idx = prev.findIndex(
         (item) => item.productId === productId && item.size === size
@@ -460,13 +483,26 @@ export default function App() {
   }
 
   function handleUpdateCartQty(index, delta) {
-    setCart((prev) =>
-      prev
+    setCart((prev) => {
+      const target = prev[index]
+      if (!target) return prev
+      if (delta > 0) {
+        const liveProduct = products.find((p) => p.id === target.productId)
+        const maxStock = liveProduct ? (liveProduct.stock ?? 20) : 20
+        const totalInCart = prev
+          .filter((item) => item.productId === target.productId)
+          .reduce((sum, item) => sum + item.qty, 0)
+        if (totalInCart + delta > maxStock) {
+          showToast(`Only ${maxStock} left in stock for ${target.name}`)
+          return prev
+        }
+      }
+      return prev
         .map((item, i) =>
           i === index ? { ...item, qty: Math.max(0, item.qty + delta) } : item
         )
         .filter((item) => item.qty > 0)
-    )
+    })
   }
 
   function handleRemoveCartItem(index) {
@@ -483,9 +519,31 @@ export default function App() {
     setOrders((prev) => [newOrder, ...prev])
     setMyOrderIds((prev) => [newOrder.id, ...prev])
     setCart([])
+
+    // Optimistically decrement remaining stock in local state & storage
+    setProducts((prev) => {
+      const next = prev.map((prod) => {
+        const orderedQty = (newOrder.items || [])
+          .filter((i) => i.productId === prod.id)
+          .reduce((sum, i) => sum + (Number(i.qty) || 1), 0)
+        if (orderedQty <= 0) return prod
+        return { ...prod, stock: Math.max(0, (prod.stock ?? 20) - orderedQty) }
+      })
+      saveProducts(next)
+      return next
+    })
+
     createOrderSecureInDb(newOrder).then((res) => {
       if (isSupabaseConfigured && !res?.ok) {
         showToast(res?.error?.message || 'Order saved locally, but cloud sync failed.')
+      } else if (isSupabaseConfigured) {
+        // Re-sync authoritative remaining stock from Supabase
+        fetchProductsFromDb().then((dbProducts) => {
+          if (Array.isArray(dbProducts) && dbProducts.length > 0) {
+            setProducts(dbProducts)
+            saveProducts(dbProducts)
+          }
+        })
       }
     })
     showToast(`Order ${newOrder.id} placed!`)

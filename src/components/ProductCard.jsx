@@ -12,6 +12,8 @@ export default function ProductCard({
   const [selectedSize, setSelectedSize] = useState('M')
   const colors = product.colors || ['#111111', '#D9D9D9', '#FFB000']
   const displayCategory = product.streetCategory || product.category
+  const stockCount = product.stock ?? 20
+  const isOutOfStock = stockCount <= 0
 
   return (
     <article className="vip-product-card">
@@ -92,10 +94,17 @@ export default function ProductCard({
         <button
           type="button"
           className="btn-secondary-black"
-          style={{ width: '100%', marginTop: 'auto', padding: '10px 14px' }}
+          disabled={isOutOfStock}
+          style={{
+            width: '100%',
+            marginTop: 'auto',
+            padding: '10px 14px',
+            opacity: isOutOfStock ? 0.5 : 1,
+            cursor: isOutOfStock ? 'not-allowed' : 'pointer',
+          }}
           onClick={() => onAddToCart(product, selectedSize, 1)}
         >
-          <ShoppingBag size={15} /> Add to Cart
+          <ShoppingBag size={15} /> {isOutOfStock ? 'Out of Stock' : 'Add to Cart'}
         </button>
       </div>
     </article>
